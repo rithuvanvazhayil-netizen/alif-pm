@@ -244,9 +244,9 @@ async function updateTask(id, patch, opts = {}) {
 async function setStatus(id, status) {
   const t = getTask(id); if (!t || t.status === status) return;
   if (!typeOf(t.type).needs_design && statusOf(status).design_only) { toast(`${typeOf(t.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`, { error: true }); return; }
-  const prev = t.status;
-  if (await updateTask(id, { status })) {
-    toast(`${cleanTitle(t).slice(0, 48)} → ${statusOf(status).label}`, { undo: () => updateTask(id, { status: prev }) });
+  const prev = t.status; const prevOrder = t.sort_order ?? null;
+  if (await updateTask(id, { status, sort_order: null })) {
+    toast(`${cleanTitle(t).slice(0, 48)} → ${statusOf(status).label}`, { undo: () => updateTask(id, { status: prev, sort_order: prevOrder }) });
   }
 }
 
@@ -308,6 +308,10 @@ function visibleTasks() {
   });
   if (q) list = list.filter((t) => (t.title + ' ' + (brandOf(t.brand_id)?.name || '') + ' ' + t.description).toLowerCase().includes(q));
   return list.sort((a, b) => {
+    // tasks arranged by hand come first, in that order; the rest follow by send date
+    const oa = a.sort_order ?? null, ob = b.sort_order ?? null;
+    if (oa !== null && ob !== null && oa !== ob) return oa - ob;
+    if ((oa === null) !== (ob === null)) return oa === null ? 1 : -1;
     const da = sendDate(a), db = sendDate(b);
     if (da && db && +da !== +db) return da - db;
     if (!da !== !db) return da ? -1 : 1;
@@ -395,6 +399,7 @@ function render() {
   const ae = document.activeElement; const keep = ae && ae.dataset && ae.dataset.keep;
   const caret = keep ? [ae.selectionStart, ae.selectionEnd] : null;
   const scroll = document.querySelector('.content')?.scrollTop || 0;
+  const sideways = document.querySelector('.content')?.scrollLeft || 0;
   const dscroll = document.querySelector('.drawer-body')?.scrollTop || 0;
 
   if (!document.querySelector('.shell')) {
@@ -408,6 +413,7 @@ function render() {
   bulkBar();
   renderDrawer();
   document.querySelector('.content').scrollTop = scroll;
+  document.querySelector('.content').scrollLeft = sideways;
   const db = document.querySelector('.drawer-body'); if (db) db.scrollTop = dscroll;
   if (keep) {
     const el = document.querySelector(`[data-keep="${keep}"]`);
@@ -730,9 +736,50 @@ function finder() {
 
 // ---- drag and drop (pointer based: works with mouse, trackpad and touch)
 let drag = null;
-function dropTargetAt(x, y) {
-  const el = document.elementFromPoint(x, y);
-  return el?.closest('[data-col], [data-drop-status], [data-drop-date]') || null;
+// where would the card land? a calendar day, a status header/column, or above/below another task
+function dropSpotAt(x, y, d) {
+  const el = document.elementFromPoint(x, y); if (!el) return null;
+  const day = el.closest('[data-drop-date]');
+  if (day) return { date: day.dataset.dropDate, mark: day, cls: 'drop' };
+  const box = el.closest('.col, .group'); if (!box || d.card.classList.contains('cchip')) return null;
+  const origin = d.card.closest('.col, .group');
+  const head = box.querySelector(':scope > [data-drop-status]');
+  const status = box.dataset.col || head?.dataset.dropStatus || null;
+  if (!status && box !== origin) {   // grouped by date: dropping on another day moves the send date
+    const mark = box.querySelector(':scope > .group-head'); const key = new Date(mark?.dataset.toggle || '');
+    return isNaN(key) ? null : { date: ymd(key), mark, cls: 'drop' };
+  }
+  let row = el.closest('.row[data-drag], .card[data-drag]');
+  let before = false;
+  if (row) { const r = row.getBoundingClientRect(); before = y < r.top + r.height / 2; }
+  else if (box.dataset.col) {   // empty part of a column: slot in by height
+    const cards = [...box.querySelectorAll('.card[data-drag]')];
+    row = cards.find((c) => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+    before = !!row; if (!row) row = cards[cards.length - 1];
+  }
+  if (row === d.card) return null;
+  if (row) return { status, box, row, before, mark: row, cls: before ? 'ins-before' : 'ins-after' };
+  return status && box !== origin ? { status, box, mark: box.dataset.col ? box : head, cls: 'drop' } : null;
+}
+function markSpot(d, spot) {
+  d.spot?.mark.classList.remove('drop', 'ins-before', 'ins-after');
+  d.spot?.box?.classList.remove('drop');
+  d.spot = spot;
+  if (!spot) return;
+  spot.mark.classList.add(spot.cls);
+  if (spot.box?.dataset.col && spot.box !== d.card.closest('.col')) spot.box.classList.add('drop');
+}
+// scroll the page while a card is held near its edge
+function autoScroll() {
+  if (!drag?.ghost) return;
+  const c = document.querySelector('.content');
+  if (c) {
+    const r = c.getBoundingClientRect(); const edge = 60;
+    const dy = drag.py < r.top + edge ? -12 : drag.py > r.bottom - edge ? 12 : 0;
+    const dx = drag.px < r.left + edge ? -12 : drag.px > r.right - edge ? 12 : 0;
+    if (dx || dy) { c.scrollBy(dx, dy); markSpot(drag, dropSpotAt(drag.px, drag.py, drag)); }
+  }
+  requestAnimationFrame(autoScroll);
 }
 function startGhost(d) {
   const r = d.card.getBoundingClientRect();
@@ -744,12 +791,14 @@ function startGhost(d) {
   d.card.classList.add('dragging');
   document.body.classList.add('is-dragging');
   d.ghost.style.transform = `translate(${d.x - d.dx}px, ${d.y - d.dy}px) rotate(1.5deg)`;
+  d.px = d.x; d.py = d.y;
+  requestAnimationFrame(autoScroll);
 }
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const card = e.target.closest('[data-drag]');
   if (!card || e.target.closest('button, a, input, select, textarea')) return;
-  drag = { id: card.dataset.drag, card, x: e.clientX, y: e.clientY, ghost: null, target: null, touch: e.pointerType === 'touch' };
+  drag = { id: card.dataset.drag, card, x: e.clientX, y: e.clientY, ghost: null, spot: null, touch: e.pointerType === 'touch' };
   if (drag.touch) {   // phones: hold for a moment to pick a card up, so normal swipes still scroll
     const d = drag;
     d.timer = setTimeout(() => { if (drag === d && !d.ghost) { startGhost(d); navigator.vibrate?.(15); } }, 380);
@@ -764,26 +813,81 @@ document.addEventListener('pointermove', (e) => {
     startGhost(drag);
   }
   drag.ghost.style.transform = `translate(${e.clientX - drag.dx}px, ${e.clientY - drag.dy}px) rotate(1.5deg)`;
-  const t = dropTargetAt(e.clientX, e.clientY);
-  if (t !== drag.target) { drag.target?.classList.remove('drop'); drag.target = t; t?.classList.add('drop'); }
+  drag.px = e.clientX; drag.py = e.clientY;
+  markSpot(drag, dropSpotAt(e.clientX, e.clientY, drag));
 });
 function endDrag(e, cancel) {
   if (!drag) return;
   const d = drag; drag = null; clearTimeout(d.timer);
   if (!d.ghost) return;               // it was a click, not a drag
   d.ghost.remove(); d.card.classList.remove('dragging'); document.body.classList.remove('is-dragging');
-  d.target?.classList.remove('drop');
+  const spot = cancel ? null : dropSpotAt(e.clientX, e.clientY, d);
+  markSpot(d, null);
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 50);
-  if (cancel || !d.target) return;
-  if (d.target.dataset.dropDate) { moveToDate(d.id, d.target.dataset.dropDate); return; }
-  const status = d.target.dataset.col || d.target.dataset.dropStatus;
-  if (status) setStatus(d.id, status);
+  if (!spot) return;
+  if (spot.date) { moveToDate(d.id, spot.date); return; }
+  if (!spot.row) { setStatus(d.id, spot.status); return; }
+  const ids = [...spot.box.querySelectorAll('.row[data-drag], .card[data-drag]')].map((n) => n.dataset.drag).filter((x) => x !== d.id);
+  const at = ids.indexOf(spot.row.dataset.drag); if (at < 0) return;
+  ids.splice(spot.before ? at : at + 1, 0, d.id);
+  placeTask(d.id, spot.status, ids);
 }
 let suppressClick = false;
 document.addEventListener('pointerup', (e) => endDrag(e, false));
 document.addEventListener('pointercancel', (e) => endDrag(e, true));
 document.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
 
+
+// ---- manual order
+// which tasks need a new position so that `ids` is the order on screen; usually only the moved one
+function planOrder(ids, id) {
+  const val = (x) => getTask(x)?.sort_order ?? null;
+  const i = ids.indexOf(id);
+  const prev = i > 0 ? val(ids[i - 1]) : null; const next = i + 1 < ids.length ? val(ids[i + 1]) : null;
+  if (i === 0) return new Map([[id, next !== null ? next - 1000 : 1000]]);
+  if (prev !== null && next === null) return new Map([[id, prev + 1000]]);
+  if (prev !== null && next - prev > 1e-6) return new Map([[id, (prev + next) / 2]]);
+  // first time this group is arranged: number everything down to the moved task
+  const plan = new Map();
+  ids.forEach((x, k) => { if (k <= i || val(x) !== null) plan.set(x, (k + 1) * 1000); });
+  return plan;
+}
+// show the new order at once, then save it; anything that fails goes back where it was
+async function saveOrder(patches) {
+  const list = [...patches].filter(([id]) => S.tasks.has(id));
+  const old = new Map(list.map(([id, p]) => [id, Object.fromEntries(Object.keys(p).map((k) => [k, S.tasks.get(id)[k] ?? null]))]));
+  for (const [id, p] of list) S.tasks.set(id, { ...S.tasks.get(id), ...p });
+  S.saving++; setSaved(); render();
+  let error = null;
+  for (let k = 0; k < list.length; k += 8) {
+    const part = list.slice(k, k + 8);
+    const res = error ? part.map(() => ({ error })) : await Promise.all(part.map(([id, p]) => sb.from('tasks').update(p).eq('id', id).select().maybeSingle()));
+    res.forEach((r, i) => {
+      const id = part[i][0];
+      if (r.error || !r.data) { error = r.error || { message: 'This task no longer exists.' }; const cur = S.tasks.get(id); if (cur) S.tasks.set(id, { ...cur, ...old.get(id) }); }
+    });
+  }
+  S.saving--; S.saveError = error ? errMsg(error) : '';
+  setSaved(); render();
+  if (error) toast('Not saved: ' + S.saveError, { error: true });
+  return !error;
+}
+async function placeTask(id, status, ids) {
+  const t = getTask(id); if (!t) return;
+  const moved = !!status && status !== t.status;
+  if (moved && !typeOf(t.type).needs_design && statusOf(status).design_only) { toast(`${typeOf(t.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`, { error: true }); return; }
+  const patches = new Map([...planOrder(ids, id)].filter(([x, v]) => getTask(x) && getTask(x).sort_order !== v).map(([x, v]) => [x, { sort_order: v }]));
+  if (moved) patches.set(id, { ...patches.get(id), status });
+  if (!patches.size) return;
+  const undo = new Map([...patches].map(([x, p]) => [x, Object.fromEntries(Object.keys(p).map((k) => [k, getTask(x)[k] ?? null]))]));
+  if (await saveOrder(patches)) toast(moved ? `${cleanTitle(t).slice(0, 48)} → ${statusOf(status).label}` : 'Order saved', { undo: () => saveOrder(undo) });
+}
+async function sortByDate(ids) {
+  const arranged = ids.filter((x) => (getTask(x)?.sort_order ?? null) !== null);
+  const undo = new Map(arranged.map((x) => [x, { sort_order: getTask(x).sort_order }]));
+  if (await saveOrder(new Map(arranged.map((x) => [x, { sort_order: null }])))) toast('Back to date order', { undo: () => saveOrder(undo) });
+}
+const arranged = (items) => items.some((t) => (t.sort_order ?? null) !== null);
 
 // ---- archived tasks, selection, quick add, calendar
 const getTask = (id) => S.tasks.get(id) || S.archived.get(id);
@@ -830,7 +934,7 @@ async function deleteTasks(ids) {
 }
 async function bulkStatus(ids, status) {
   const before = new Map(ids.map((id) => [id, getTask(id)?.status]));
-  if (await bulkPatch(ids, { status })) {
+  if (await bulkPatch(ids, { status, sort_order: null })) {
     S.sel.clear(); render();
     toast(`${ids.length} moved to ${statusOf(status).label}`, { undo: async () => {
       const byOld = new Map(); for (const [id, s] of before) { if (!byOld.has(s)) byOld.set(s, []); byOld.get(s).push(id); }
@@ -938,7 +1042,8 @@ async function moveToDate(id, date) {
   let patch;
   if (t.send_at && t.send_time_set) { const o = new Date(t.send_at); patch = { send_at: new Date(`${date}T${pad(o.getHours())}:${pad(o.getMinutes())}`).toISOString(), send_time_set: true }; }
   else patch = fromInputs(date, '');
-  const old = { send_at: t.send_at, send_time_set: t.send_time_set };
+  const old = { send_at: t.send_at, send_time_set: t.send_time_set, sort_order: t.sort_order ?? null };
+  patch.sort_order = null;   // on its new day it starts in time order
   if (await updateTask(id, patch)) toast(`${cleanTitle(t).slice(0, 40)} → ${fmtDay(new Date(date + 'T12:00'))}`, { undo: () => updateTask(id, old) });
 }
 
@@ -1074,8 +1179,9 @@ function listView(list) {
   return groupTasks(list).map((g) => { S.groupIds.set(g.key, g.items.map((t) => t.id)); const allSel = g.items.every((t) => S.sel.has(t.id));
     return `<div class="group ${isClosed(g.key) ? 'closed' : ''}">
     <div class="group-head ${g.cls || ''}" data-toggle="${esc(g.key)}" ${byStatus && !arch ? `data-drop-status="${esc(g.key)}"` : ''}><span class="chev">▾</span>${esc(g.label)} <span class="n">${g.items.length}</span>
+      ${!arch && arranged(g.items) ? `<button class="gsel gsort" data-gsort="${esc(g.key)}">Sort by date</button>` : ''}
       <button class="gsel" data-gsel="${esc(g.key)}">${allSel ? 'Unselect' : 'Select all'}</button></div>
-    <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''} ${S.sel.has(t.id) ? 'picked' : ''}" data-open="${t.id}" ${byStatus && !arch ? `data-drag="${t.id}"` : ''}>
+    <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''} ${S.sel.has(t.id) ? 'picked' : ''}" data-open="${t.id}" ${arch ? '' : `data-drag="${t.id}"`}>
       <button class="pick" data-pick="${t.id}" aria-label="Select task"></button>
       ${dot(t, !arch)}
       <span class="title" title="${esc(t.title)}">${esc(cleanTitle(t))}</span>
@@ -1090,11 +1196,13 @@ function listView(list) {
 
 function boardView(list) {
   const doneSet = doneKeys();
+  S.groupIds = new Map();
   const cols = [...S.statuses].sort((a, b) => a.position - b.position)
     .filter((s) => S.f.status === 'all' || S.f.status === s.key || (S.f.status === 'open' && !s.is_done) || (doneSet.has(S.f.status) && s.is_done));
   return `<div class="board">${cols.map((s) => {
     const items = list.filter((t) => t.status === s.key);
-    return `<div class="col" data-col="${esc(s.key)}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span></div>
+    S.groupIds.set(s.key, items.map((t) => t.id));
+    return `<div class="col" data-col="${esc(s.key)}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span>${arranged(items) ? `<button class="gsel gsort" data-gsort="${esc(s.key)}">Sort by date</button>` : ''}</div>
       <div class="col-body">${items.map((t) => `<div class="card" data-open="${t.id}" data-drag="${t.id}">
         <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
         ${kind(t)}
@@ -1485,6 +1593,8 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('a')) { document.getElementById('side')?.classList.remove('open'); return; }
   const pk = e.target.closest('[data-pick]');
   if (pk) { const id = pk.dataset.pick; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); render(); return; }
+  const so = e.target.closest('[data-gsort]');
+  if (so) { sortByDate(S.groupIds?.get(so.dataset.gsort) || []); return; }
   const gs = e.target.closest('[data-gsel]');
   if (gs) { const ids = S.groupIds?.get(gs.dataset.gsel) || []; const all = ids.every((id) => S.sel.has(id)); ids.forEach((id) => (all ? S.sel.delete(id) : S.sel.add(id))); render(); return; }
   const qa = e.target.closest('[data-qadd]');

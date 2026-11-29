@@ -483,3 +483,13 @@ body.selecting .toasts { bottom: 84px; }
 .col-head { position: sticky; top: 0; z-index: 2; background: var(--soft); border-radius: 8px; margin: -10px -10px 6px; padding: 14px 16px 10px; }
 .board { padding-top: 0; margin-top: 18px; }
 .content:has(.board) { padding-top: 0; }
+
+/* manual order: a line shows where the task will land */
+.row[data-drag], .card[data-drag] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.row.ins-before, .row.ins-before:hover { box-shadow: 0 -2px 0 var(--accent); }
+.row.ins-after, .row.ins-after:hover { box-shadow: 0 2px 0 var(--accent); }
+.card.ins-before, .card.ins-before:hover { box-shadow: 0 -5px 0 -2px var(--accent), 0 0 0 1px var(--line); }
+.card.ins-after, .card.ins-after:hover { box-shadow: 0 5px 0 -2px var(--accent), 0 0 0 1px var(--line); }
+.gsort + .gsel { margin-left: 0; }
+.col-head .gsort { opacity: 1; }
+.board { align-items: stretch; }   /* full-height columns are easier to drop into */
