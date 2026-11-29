@@ -17,7 +17,8 @@ const S = {
   view: localStorage.getItem('pm.view') || 'list',
   group: localStorage.getItem('pm.group') || 'date',
   f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: localStorage.getItem('pm.bgroup') || '' },
-  tools: [],
+  tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
+  dashGroup: localStorage.getItem('pm.dashGroup') || 'main',
   comments: [], activity: [],
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
@@ -163,9 +164,9 @@ function subscribe() {
   if (S.channel) sb.removeChannel(S.channel);
   S.channel = sb.channel('pm')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, (p) => {
-      if (p.eventType === 'DELETE') S.tasks.delete(p.old.id);
-      else if (p.new.archived) S.tasks.delete(p.new.id);
-      else S.tasks.set(p.new.id, p.new);
+      if (p.eventType === 'DELETE') { S.tasks.delete(p.old.id); S.archived.delete(p.old.id); }
+      else if (p.new.archived) { S.tasks.delete(p.new.id); if (S.archivedLoaded) S.archived.set(p.new.id, p.new); }
+      else { S.archived.delete(p.new.id); S.tasks.set(p.new.id, p.new); }
       scheduleRender();
       if (S.route.task && (p.new?.id === S.route.task || p.old?.id === S.route.task)) loadTaskExtras(S.route.task);
     })
@@ -203,22 +204,24 @@ async function loadTaskExtras(id) {
 }
 
 async function updateTask(id, patch, opts = {}) {
-  const before = S.tasks.get(id); if (!before) return false;
+  const before = getTask(id); if (!before) return false;
+  const home = before.archived ? S.archived : S.tasks;
   const old = Object.fromEntries(Object.keys(patch).map((k) => [k, before[k]]));
-  S.tasks.set(id, { ...before, ...patch });
+  home.set(id, { ...before, ...patch });
   S.saving++; setSaved();
   if (!opts.noRender) scheduleRender();
   const { data, error } = await sb.from('tasks').update(patch).eq('id', id).select().maybeSingle();
   S.saving--;
   if (error || !data) {
-    const cur = S.tasks.get(id); if (cur) S.tasks.set(id, { ...cur, ...old });
+    const cur = home.get(id); if (cur) home.set(id, { ...cur, ...old });
     S.saveError = error ? errMsg(error) : 'This task no longer exists.';
     toast('Not saved: ' + S.saveError, { error: true });
     setSaved(); render();
     return false;
   }
   S.saveError = '';
-  S.tasks.set(id, data); setSaved();
+  if (data.archived) { S.tasks.delete(id); S.archived.set(id, data); } else { S.archived.delete(id); S.tasks.set(id, data); }
+  setSaved();
   if (!opts.noRender) scheduleRender();
   return true;
 }
@@ -259,15 +262,16 @@ function visibleTasks() {
   const q = f.q.trim().toLowerCase();
   const today0 = dayStart(new Date()); const tom0 = addDays(today0, 1); const after = addDays(today0, 2);
   const week = addDays(today0, 7);
-  let list = [...S.tasks.values()].filter((t) => !brandOf(t.brand_id)?.archived || r.page === 'brand');
+  const arch = f.status === 'archived';
+  let list = [...(arch ? S.archived : S.tasks).values()].filter((t) => !brandOf(t.brand_id)?.archived || r.page === 'brand');
   if (r.page === 'brand') list = list.filter((t) => t.brand_id === r.id);
   else if (f.brand) list = list.filter((t) => t.brand_id === f.brand);
   else if (f.bgroup) list = list.filter((t) => brandOf(t.brand_id)?.brand_group === f.bgroup);
   if (r.page === 'mine') list = list.filter((t) => t.assignees.includes(uid));
   if (r.page === 'today') list = list.filter((t) => { const d = sendDate(t); return !isDone(t) && d && d < after; });
-  if (f.status === 'open') list = list.filter((t) => !isDone(t));
-  else if (f.status !== 'all') list = list.filter((t) => t.status === f.status);
-  if (f.type) list = list.filter((t) => t.type === f.type);
+  if (f.status === 'open' || r.page === 'today') list = list.filter((t) => !isDone(t));
+  else if (f.status !== 'all' && !arch) list = list.filter((t) => t.status === f.status);
+  if (f.type) list = list.filter((t) => (f.type.startsWith('k:') ? t.category === f.type.slice(2) : t.type === f.type));
   if (f.who === 'none') list = list.filter((t) => !t.assignees.length);
   else if (f.who) list = list.filter((t) => t.assignees.includes(f.who));
   if (f.when && r.page !== 'today') list = list.filter((t) => {
@@ -374,11 +378,12 @@ function render() {
   if (!document.querySelector('.shell')) {
     $app.innerHTML = `<div class="shell"><aside class="side" id="side"></aside>
       <section class="main"><div id="offline" class="offline" hidden>You are offline. Changes will not save until you reconnect.</div>
-      <div id="top"></div><div class="content" id="content"></div></section></div><div id="drawer"></div><div id="modal"></div>`;
+      <div id="top"></div><div class="content" id="content"></div></section></div><div id="drawer"></div><div id="modal"></div><div id="bulk"></div>`;
   }
   document.getElementById('offline').hidden = !S.offline;
   renderSide();
   renderMain();
+  bulkBar();
   renderDrawer();
   document.querySelector('.content').scrollTop = scroll;
   const db = document.querySelector('.drawer-body'); if (db) db.scrollTop = dscroll;
@@ -484,7 +489,11 @@ function dot(t, clickable = true) {
 }
 const avatars = (ids) => `<span class="avatars">${ids.slice(0, 2).map((id) => `<span class="av" title="${esc(pname(id))}">${esc(initials(pname(id)))}</span>`).join('')}${ids.length > 2 ? `<span class="av">+${ids.length - 2}</span>` : ''}</span>`;
 const flag = (p) => p === 'urgent' ? '<span class="flag" title="Urgent">!!</span>' : p === 'high' ? '<span class="flag high" title="High priority">!</span>' : '';
-const kind = (t) => t.type === 'plain_text' ? '<span class="kind">Plain text</span>' : t.type === 'sms' ? '<span class="kind">SMS</span>' : '';
+const TYPE_TAG = { design: ['Design', 'tag-design'], plain_text: ['Plain text', 'tag-plain'], sms: ['SMS', 'tag-sms'] };
+const kind = (t) => {
+  const ty = TYPE_TAG[t.type];
+  return `<span class="tags">${ty ? `<span class="tag ${ty[1]}">${ty[0]}</span>` : ''}${t.category ? `<span class="tag ${t.category === 'flow' ? 'tag-flow' : 'tag-camp'}">${t.category === 'flow' ? 'Flow' : 'Campaign'}</span>` : ''}</span>`;
+};
 
 // ---- brand logo (image with a letter tile behind it, so a broken image never shows)
 const GROUPS = [['main', 'Main brands'], ['ltv', 'LTV Lab brands'], ['other', 'Other']];
@@ -513,7 +522,7 @@ const ICON_GRID = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" st
 
 // ---- dashboard
 function dashboardPage() {
-  const g = S.f.bgroup;
+  const g = S.dashGroup;
   const inGroup = (t) => !g || brandOf(t.brand_id)?.brand_group === g;
   const all = [...S.tasks.values()].filter((t) => inGroup(t) && !brandOf(t.brand_id)?.archived);
   const open = all.filter((t) => !isDone(t));
@@ -582,7 +591,7 @@ function dashboardPage() {
 function toolsBlock() {
   return `<div class="section-title" style="margin-top:44px">Tools <button class="btn small ghost" data-act="newTool">Add tool</button></div>
     <p class="note" style="margin-top:-4px">Links shown in everyone's sidebar under Tools.</p>
-    <table class="table">${S.tools.map((t) => `<tr><td>${esc(t.name)}</td><td style="color:var(--muted)">${esc(t.description || '')}</td>
+    <table class="table">${S.tools.map((t) => `<tr><td>${esc(t.name)}${t.admin_only ? ' <span class="badge">admins only</span>' : ''}</td><td style="color:var(--muted)">${esc(t.description || '')}</td>
       <td><a class="u" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener">open ↗</a></td>
       <td style="text-align:right"><button class="btn small ghost" data-act="editTool" data-id="${t.id}">Edit</button></td></tr>`).join('') || '<tr><td style="color:var(--muted)">No tools yet.</td></tr>'}</table>`;
 }
@@ -592,11 +601,12 @@ function toolModal(id) {
     <label class="field"><span>Name</span><input class="input" name="name" required value="${esc(t.name || '')}"></label>
     <label class="field"><span>Link</span><input class="input" name="url" required value="${esc(t.url || '')}" placeholder="https://…"></label>
     <label class="field"><span>What it is for (optional)</span><input class="input" name="description" value="${esc(t.description || '')}"></label>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" name="admin_only" ${t.admin_only ? 'checked' : ''}> Only admins can see it</label>
     ${id ? `<label style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="checkbox" name="remove"> Remove this tool</label>` : ''}`,
   async (fd) => {
     if (id && fd.get('remove') === 'on') { const { error } = await sb.from('tools').delete().eq('id', id); if (error) throw error; }
     else {
-      const row = { name: String(fd.get('name') || '').trim(), url: String(fd.get('url') || '').trim(), description: String(fd.get('description') || '').trim() || null };
+      const row = { name: String(fd.get('name') || '').trim(), url: String(fd.get('url') || '').trim(), description: String(fd.get('description') || '').trim() || null, admin_only: fd.get('admin_only') === 'on' };
       if (!row.name || !safeUrl(row.url)) return 'Add a name and a link starting with https://';
       const { error } = id ? await sb.from('tools').update(row).eq('id', id) : await sb.from('tools').insert({ ...row, position: S.tools.length + 1 });
       if (error) throw error;
@@ -607,6 +617,48 @@ function toolModal(id) {
 async function loadTools() {
   const { data, error } = await sb.from('tools').select('*').order('position').order('name');
   if (!error) S.tools = data || [];
+}
+
+// ---- brand options
+function brandMenu(btn, id) {
+  document.querySelector('.popover')?.remove();
+  const b = brandOf(id); if (!b) return;
+  const box = document.createElement('div'); box.className = 'popover';
+  box.innerHTML = `<button data-act="editBrand" data-id="${id}">Edit name, group &amp; links</button>
+    <button data-act="${b.archived ? 'unarchiveBrand' : 'archiveBrand'}" data-id="${id}">${b.archived ? 'Unarchive brand' : 'Archive brand'}<span class="hint">hides it</span></button>
+    <button data-act="deleteBrand" data-id="${id}" style="color:var(--danger)">Delete brand…</button>`;
+  document.body.appendChild(box);
+  const r = btn.getBoundingClientRect();
+  box.style.left = Math.min(r.left, innerWidth - 240) + 'px';
+  box.style.top = (r.bottom + 6 + 130 > innerHeight ? r.top - 130 : r.bottom + 6) + 'px';
+}
+async function reloadBrands() {
+  const { data, error } = await sb.from('brands').select('*').order('position').order('name');
+  if (error) throw error; S.brands = data; render();
+}
+async function setBrandArchived(id, archived) {
+  const b = brandOf(id);
+  const { error } = await sb.from('brands').update({ archived }).eq('id', id);
+  if (error) throw error;
+  await reloadBrands();
+  if (archived && S.route.page === 'brand' && S.route.id === id) go('#/all');
+  toast(archived ? `${b.name} archived. Find it under Brands, links & tools.` : `${b.name} is back in the sidebar`, archived ? { undo: () => setBrandArchived(id, false) } : {});
+}
+async function deleteBrand(id) {
+  const b = brandOf(id); if (!b) return;
+  const { count, error: ce } = await sb.from('tasks').select('id', { count: 'exact', head: true }).eq('brand_id', id);
+  if (ce) throw ce;
+  const msg = count
+    ? `Delete ${b.name} and all ${count} of its tasks for good? This cannot be undone.\n\nTo just hide the brand, press Cancel and use Archive instead.`
+    : `Delete ${b.name}? It has no tasks. This cannot be undone.`;
+  if (!confirm(msg)) return;
+  if (count) { const { error } = await sb.from('tasks').delete().eq('brand_id', id); if (error) throw error; }
+  const { error } = await sb.from('brands').delete().eq('id', id);
+  if (error) throw error;
+  for (const [tid, t] of S.tasks) if (t.brand_id === id) S.tasks.delete(tid);
+  for (const [tid, t] of S.archived) if (t.brand_id === id) S.archived.delete(tid);
+  if (S.route.page === 'brand' && S.route.id === id) go('#/all');
+  await reloadBrands(); toast(`${b.name} deleted`);
 }
 
 // ---- invite text
@@ -643,7 +695,7 @@ function finder() {
 let drag = null;
 function dropTargetAt(x, y) {
   const el = document.elementFromPoint(x, y);
-  return el?.closest('[data-col], [data-drop-status]') || null;
+  return el?.closest('[data-col], [data-drop-status], [data-drop-date]') || null;
 }
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
@@ -675,14 +727,167 @@ function endDrag(e, cancel) {
   d.ghost.remove(); d.card.classList.remove('dragging'); document.body.classList.remove('is-dragging');
   d.target?.classList.remove('drop');
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 50);
-  const status = d.target && (d.target.dataset.col || d.target.dataset.dropStatus);
-  if (!cancel && status) setStatus(d.id, status);
+  if (cancel || !d.target) return;
+  if (d.target.dataset.dropDate) { moveToDate(d.id, d.target.dataset.dropDate); return; }
+  const status = d.target.dataset.col || d.target.dataset.dropStatus;
+  if (status) setStatus(d.id, status);
 }
 let suppressClick = false;
 document.addEventListener('pointerup', (e) => endDrag(e, false));
 document.addEventListener('pointercancel', (e) => endDrag(e, true));
 document.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
 
+
+// ---- archived tasks, selection, quick add, calendar
+const getTask = (id) => S.tasks.get(id) || S.archived.get(id);
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+async function loadArchived() {
+  const rows = await fetchAll(() => sb.from('tasks').select('*').eq('archived', true).order('id'));
+  S.archived = new Map(rows.map((t) => [t.id, t]));
+  S.archivedLoaded = true;
+}
+
+async function bulkPatch(ids, patch) {
+  if (!ids.length) return true;
+  const { error } = await sb.from('tasks').update(patch).in('id', ids);
+  if (error) { toast('Not saved: ' + errMsg(error), { error: true }); return false; }
+  for (const id of ids) {
+    const t = getTask(id); if (!t) continue;
+    const n = { ...t, ...patch };
+    if (n.archived) { S.tasks.delete(id); S.archived.set(id, n); } else { S.archived.delete(id); S.tasks.set(id, n); }
+  }
+  render(); return true;
+}
+async function archiveTasks(ids) {
+  if (await bulkPatch(ids, { archived: true })) {
+    S.sel.clear(); render();
+    toast(`${ids.length} task${ids.length > 1 ? 's' : ''} archived`, { undo: () => bulkPatch(ids, { archived: false }) });
+  }
+}
+async function restoreTasks(ids) {
+  if (await bulkPatch(ids, { archived: false })) toast(`${ids.length} task${ids.length > 1 ? 's' : ''} restored`);
+}
+async function deleteTasks(ids) {
+  if (!confirm(`Delete ${ids.length} task${ids.length > 1 ? 's' : ''} for good? This cannot be undone. Archive keeps them instead.`)) return;
+  const { error } = await sb.from('tasks').delete().in('id', ids);
+  if (error) { toast(errMsg(error), { error: true }); return; }
+  for (const id of ids) { S.tasks.delete(id); S.archived.delete(id); }
+  S.sel.clear(); if (ids.includes(S.route.task)) closeTask(); render();
+  toast(`${ids.length} task${ids.length > 1 ? 's' : ''} deleted`);
+}
+async function bulkStatus(ids, status) {
+  const before = new Map(ids.map((id) => [id, getTask(id)?.status]));
+  if (await bulkPatch(ids, { status })) {
+    S.sel.clear(); render();
+    toast(`${ids.length} moved to ${statusOf(status).label}`, { undo: async () => {
+      const byOld = new Map(); for (const [id, s] of before) { if (!byOld.has(s)) byOld.set(s, []); byOld.get(s).push(id); }
+      for (const [s, list] of byOld) await bulkPatch(list, { status: s });
+    } });
+  }
+}
+async function bulkAssign(ids, pid) {
+  const rows = ids.map((id) => getTask(id)).filter(Boolean);
+  let ok = true;
+  for (const t of rows) {
+    const assignees = pid === 'none' ? [] : [...new Set([...t.assignees, pid])];
+    const { error } = await sb.from('tasks').update({ assignees }).eq('id', t.id);
+    if (error) { ok = false; toast(errMsg(error), { error: true }); break; }
+    S.tasks.has(t.id) ? S.tasks.set(t.id, { ...t, assignees }) : S.archived.set(t.id, { ...t, assignees });
+  }
+  if (ok) { S.sel.clear(); toast(pid === 'none' ? 'Unassigned' : `Assigned to ${pname(pid)}`); }
+  render();
+}
+async function duplicateTask(id) {
+  const t = getTask(id); if (!t) return;
+  const flow = flowFor(t);
+  const row = { brand_id: t.brand_id, title: t.title + ' (copy)', type: t.type, category: t.category, status: flow[0]?.key || 'copy_needed',
+    send_at: t.send_at, send_time_set: t.send_time_set, due_at: t.due_at, priority: t.priority, assignees: t.assignees,
+    copy_doc_url: t.copy_doc_url, figma_url: t.figma_url, description: t.description };
+  const { data, error } = await sb.from('tasks').insert(row).select().single();
+  if (error) { toast(errMsg(error), { error: true }); return; }
+  S.tasks.set(data.id, data); openTask(data.id); toast('Duplicated. Rename it and set the date.');
+}
+
+function bulkBar() {
+  const el = document.getElementById('bulk'); if (!el) return;
+  const ids = [...S.sel].filter((id) => getTask(id));
+  if (!ids.length) { el.innerHTML = ''; document.body.classList.remove('selecting'); return; }
+  document.body.classList.add('selecting');
+  const archivedView = S.f.status === 'archived';
+  el.innerHTML = `<div class="bulk"><b>${ids.length} selected</b>
+    ${archivedView ? `<button class="btn small" data-act="bulkRestore">Restore</button>` : `
+    <select class="ghost-select" data-bulk="status"><option value="">Move to…</option>${S.statuses.map((s) => `<option value="${s.key}">${esc(s.label)}</option>`).join('')}</select>
+    <select class="ghost-select" data-bulk="assign"><option value="">Assign…</option>${S.profiles.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}<option value="none">Nobody</option></select>
+    <button class="btn small" data-act="bulkArchive">Archive</button>`}
+    ${isAdmin() ? `<button class="btn small ghost danger" data-act="bulkDelete">Delete</button>` : ''}
+    <button class="btn small ghost" data-act="bulkClear" title="Clear selection (Esc)">✕</button></div>`;
+}
+
+// quick add: "s:<status>" (a status group or column) or "d:<date>" (a date group or calendar day)
+function qaddRow(ctx, label = 'Add task') {
+  if (S.qadd !== ctx) return `<button class="add-row" data-qadd="${esc(ctx)}">+ ${label}</button>`;
+  const needBrand = S.route.page !== 'brand' && !S.f.brand;
+  const last = localStorage.getItem('pm.lastBrand') || '';
+  return `<form class="qadd" data-qform="${esc(ctx)}"><input name="title" placeholder="Task name, then press Enter" autocomplete="off" data-keep="qadd">
+    ${needBrand ? `<select name="brand_id" class="ghost-select set">${S.brands.filter((b) => !b.archived && (!S.f.bgroup || b.brand_group === S.f.bgroup)).map((b) => `<option value="${b.id}" ${b.id === last ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : ''}
+    <button class="btn small primary" type="submit">Add</button><button class="btn small ghost" type="button" data-act="qaddCancel">Cancel</button></form>`;
+}
+async function quickAdd(form) {
+  const ctx = form.dataset.qform; const fd = new FormData(form);
+  const title = String(fd.get('title') || '').trim(); if (!title) return;
+  const brand_id = S.route.page === 'brand' ? S.route.id : (S.f.brand || fd.get('brand_id'));
+  if (!brand_id) { toast('Pick a brand first', { error: true }); return; }
+  localStorage.setItem('pm.lastBrand', brand_id);
+  const row = { brand_id, title, type: /plain[\s-]?text/i.test(title) ? 'plain_text' : /\bsms\b/i.test(title) ? 'sms' : 'design', status: 'copy_needed', assignees: [],
+    category: /\bflows?\b/i.test(title) || S.f.type === 'k:flow' ? 'flow' : 'campaign' };
+  if (TYPE_TAG[S.f.type]) row.type = S.f.type;
+  if (ctx.startsWith('s:')) row.status = ctx.slice(2);
+  if (ctx.startsWith('d:')) {
+    const k = ctx.slice(2);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : (!isNaN(Date.parse(k)) ? ymd(new Date(k)) : '');
+    if (date) Object.assign(row, fromInputs(date, ''));
+  }
+  if (!typeOf(row.type).needs_design && statusOf(row.status).design_only) row.status = 'upload_to_klaviyo';
+  if (S.route.page === 'mine') row.assignees = [S.me.id];
+  else if (S.f.who && S.f.who !== 'none') row.assignees = [S.f.who];
+  const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
+  const { data, error } = await sb.from('tasks').insert(row).select().single();
+  btn.disabled = false;
+  if (error) { toast(errMsg(error), { error: true }); return; }
+  S.tasks.set(data.id, data);
+  render();
+  const again = document.querySelector(`[data-qform="${CSS.escape(ctx)}"] input[name=title]`); if (again) { again.value = ''; again.focus(); }
+  toast(`Added to ${brandOf(brand_id)?.name || 'brand'}`);
+}
+
+function calendarView(list) {
+  const m0 = S.cal || (S.cal = new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const start = new Date(m0); start.setDate(1 - ((m0.getDay() + 6) % 7));
+  const today = ymd(new Date());
+  const byDay = new Map();
+  let undated = 0;
+  for (const t of list) { const d = sendDate(t); if (!d) { undated++; continue; } const k = ymd(d); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(t); }
+  const days = [...Array(42)].map((_, i) => addDays(start, i));
+  const weeks = days[35].getMonth() !== m0.getMonth() ? days.slice(0, 35) : days;
+  return `<div class="cal-head"><button class="btn small ghost" data-cal="-1">‹</button><b>${esc(m0.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</b><button class="btn small ghost" data-cal="1">›</button><button class="btn small ghost" data-cal="0">Today</button>
+      <span class="cal-note">${undated ? `${undated} task${undated > 1 ? 's' : ''} without a send date are not shown` : ''}</span></div>
+    <div class="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+    ${weeks.map((d) => { const k = ymd(d); const items = (byDay.get(k) || []).sort((a, b) => sendDate(a) - sendDate(b));
+      return `<div class="cday ${k === today ? 'today' : ''} ${d.getMonth() !== m0.getMonth() ? 'out' : ''}" data-drop-date="${k}">
+        <div class="cnum"><span>${d.getDate()}</span><button class="cadd" data-qadd="d:${k}" title="Add a task on this day">+</button></div>
+        ${S.qadd === 'd:' + k ? qaddRow('d:' + k) : ''}
+        ${items.map((t) => `<div class="cchip ${isLate(t) ? 'is-late' : ''} ${TYPE_TAG[t.type] ? TYPE_TAG[t.type][1] : ''} ${t.category === 'flow' ? 'is-flow' : ''}" data-open="${t.id}" data-drag="${t.id}" title="${esc(cleanTitle(t))} · ${esc(brandOf(t.brand_id)?.name || '')}">${dot(t, false)}${S.route.page === 'brand' ? '' : brandLogo(brandOf(t.brand_id), 14)}<span>${esc(cleanTitle(t))}</span></div>`).join('')}
+      </div>`; }).join('')}</div>`;
+}
+async function moveToDate(id, date) {
+  const t = S.tasks.get(id); if (!t) return;
+  let patch;
+  if (t.send_at && t.send_time_set) { const o = new Date(t.send_at); patch = { send_at: new Date(`${date}T${pad(o.getHours())}:${pad(o.getMinutes())}`).toISOString(), send_time_set: true }; }
+  else patch = fromInputs(date, '');
+  const old = { send_at: t.send_at, send_time_set: t.send_time_set };
+  if (await updateTask(id, patch)) toast(`${cleanTitle(t).slice(0, 40)} → ${fmtDay(new Date(date + 'T12:00'))}`, { undo: () => updateTask(id, old) });
+}
 
 function renderSide() {
   const r = S.route; const uid = S.me.id;
@@ -695,6 +900,7 @@ function renderSide() {
     return `<div class="nav-row ${r.page === 'brand' && r.id === b.id ? 'on' : ''}">
       <a class="nav-item" href="#/brand/${b.id}">${brandLogo(b, 18)}<span class="name">${esc(b.name)}</span><span class="count">${count((t) => t.brand_id === b.id)}</span></a>
       ${nu ? `<a class="notion-link" href="${esc(nu)}" target="_blank" rel="noopener" title="Open ${esc(b.name)} in Notion">${ICON.notion}</a>` : ''}
+      ${isAdmin() ? `<button class="notion-link more" data-act="brandMenu" data-id="${b.id}" title="Brand options">⋯</button>` : ''}
     </div>`;
   };
   const shown = S.brands.filter((b) => !b.archived);
@@ -709,12 +915,13 @@ function renderSide() {
       ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today')}
       ${nav('#/mine', 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine')}
       ${nav('#/all', 'All tasks', open.length || '', r.page === 'all')}
-      ${nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard')}
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
-    ${S.tools.length ? section('tools', 'Tools', S.tools.map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${ICON_GRID}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
-    ${isAdmin() ? section('admin', 'Admin', nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands')
+    ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${ICON_GRID}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
+    ${isAdmin() ? section('admin', 'Only you (admin)', nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard')
+      + S.tools.filter((t) => t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${ICON_GRID}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')
+      + nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands')
       + nav('#/team', 'Team', S.profiles.filter((p) => !p.active).length ? `${S.profiles.filter((p) => !p.active).length} waiting` : '', r.page === 'team')) : ''}
     </div>
     <div class="side-foot"><span class="av" style="margin:0">${esc(initials(S.me.name))}</span><span class="who" data-act="profile" title="Your profile">${esc(S.me.name)}</span>
@@ -730,15 +937,15 @@ function filterBar(showBrand) {
   const tab = (v, l) => `<button data-f-tab="${v}" class="${(v === 'done' ? doneSet.has(f.status) : f.status === v) ? 'on' : ''}">${l}</button>`;
   return `<div class="toolbar">
     <label class="search">${ICON.search}<input placeholder="Search" value="${esc(f.q)}" data-f="q" data-keep="search"></label>
-    ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}</span><span class="sep"></span>` : ''}
+    ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}${tab('archived', 'Archived')}</span><span class="sep"></span>` : ''}
     ${r.page !== 'mine' ? `<select class="ghost-select ${f.who ? 'set' : ''}" data-f="who">${opt('', 'Anyone', f.who)}${opt(S.me.id, 'Me', f.who)}${opt('none', 'Unassigned', f.who)}
       ${active.filter((p) => p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>` : ''}
     ${showBrand ? `<select class="ghost-select ${f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brand groups', f.bgroup)}${GROUPS.slice(0, 2).map(([k, l]) => opt(k, l, f.bgroup)).join('')}</select>` : ''}
     ${showBrand ? `<select class="ghost-select ${f.brand ? 'set' : ''}" data-f="brand">${opt('', 'All brands', f.brand)}${S.brands.filter((b) => !b.archived && (!f.bgroup || b.brand_group === f.bgroup)).map((b) => opt(b.id, b.name, f.brand)).join('')}</select>` : ''}
-    <select class="ghost-select ${f.type ? 'set' : ''}" data-f="type">${opt('', 'All types', f.type)}${S.types.map((t) => opt(t.key, t.label, f.type)).join('')}</select>
+    <select class="ghost-select ${f.type ? 'set' : ''}" data-f="type">${opt('', 'All types', f.type)}${opt('k:campaign', 'Campaigns', f.type)}${opt('k:flow', 'Flows', f.type)}<option disabled>──────</option>${S.types.map((t) => opt(t.key, t.label, f.type)).join('')}</select>
     <span style="flex:1"></span>
-    ${r.page !== 'today' ? `<span class="tabs">${['date', 'status'].map((g) => `<button data-group="${g}" class="${S.group === g ? 'on' : ''}">By ${g}</button>`).join('')}</span><span class="sep"></span>` : ''}
-    <span class="tabs">${['list', 'board'].map((v) => `<button data-view="${v}" class="${S.view === v ? 'on' : ''}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</span>
+    ${r.page !== 'today' && S.view !== 'calendar' ? `<span class="tabs">${['date', 'status'].map((g) => `<button data-group="${g}" class="${S.group === g ? 'on' : ''}">By ${g}</button>`).join('')}</span><span class="sep"></span>` : ''}
+    <span class="tabs"> ${['list', 'board', 'calendar'].map((v) => `<button data-view="${v}" class="${S.view === v ? 'on' : ''}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</span>
   </div>`;
 }
 
@@ -751,30 +958,43 @@ function renderMain() {
     content.innerHTML = brandsPage(); return;
   }
   if (r.page === 'dashboard') {
-    const opt = (v, l) => `<option value="${v}" ${S.f.bgroup === v ? 'selected' : ''}>${l}</option>`;
+    if (!isAdmin()) { go('#/mine'); return; }
     top.innerHTML = `<div class="topbar">${menu}<h2>Dashboard</h2><span class="spacer"></span>
-      <select class="ghost-select ${S.f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brands')}${opt('main', 'Main brands')}${opt('ltv', 'LTV Lab brands')}</select></div>
-      <div class="subline"><span>Live numbers from every task in Alif PM</span></div><div class="toolbar" style="padding-top:8px"></div>`;
+      <span class="tabs seg">${[['main', 'Main brands'], ['ltv', 'LTV Lab brands']].map(([k, l]) => `<button data-dash="${k}" class="${S.dashGroup === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>
+      <div class="subline"><span>Live numbers for ${S.dashGroup === 'ltv' ? 'LTV Lab' : 'main'} brands only. Only admins can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`;
     content.innerHTML = dashboardPage(); return;
   }
   let title = 'Due soon'; let sub = '<span>Overdue, today and tomorrow</span>';
   if (r.page === 'all') { title = 'All tasks'; sub = ''; }
-  if (r.page === 'mine') { title = 'My tasks'; sub = ''; }
+  if (r.page === 'mine') {
+    title = 'My tasks';
+    const mine = [...S.tasks.values()].filter((t) => t.assignees.includes(S.me.id) && !isDone(t));
+    const t0 = dayStart(new Date()); const t1 = addDays(t0, 1); const t7 = addDays(t0, 7);
+    const n = (fn) => mine.filter((t) => { const d = sendDate(t); return fn(t, d); }).length;
+    const late = n((t) => isLate(t)); const today = n((t, d) => d && d >= t0 && d < t1 && !isLate(t)); const week = n((t, d) => d && d >= t1 && d < t7);
+    sub = `<span class="sum ${late ? 'bad' : ''}"><b>${late}</b> overdue</span><span class="sum"><b>${today}</b> due today</span><span class="sum"><b>${week}</b> this week</span><span class="sum"><b>${mine.length}</b> open in total</span>`;
+  }
   if (r.page === 'brand') {
     const b = brandOf(r.id);
     if (!b) { top.innerHTML = `<div class="topbar">${menu}<h2>Brand not found</h2></div>`; content.innerHTML = ''; return; }
     title = b.name;
     const ext = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="ext ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${strong ? ICON.notion : ''}${label} ↗</a>` : ''; };
     sub = `<span class="badge">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main brand'}</span>${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${ext(b.figma_url, 'Figma file')}${ext(b.website_url, 'Website')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
-      ${isAdmin() ? `<a href="#" class="ext" data-act="editBrand" data-id="${b.id}">Edit links</a>` : ''}`;
+      ${isAdmin() ? `<a href="#" class="ext" data-act="brandMenu" data-id="${b.id}">Brand options</a>` : ''}`;
   }
   top.innerHTML = `<div class="topbar">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
     <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${filterBar(r.page !== 'brand')}`;
+  if (S.f.status === 'archived' && !S.archivedLoaded) { content.innerHTML = '<div class="empty">Loading archived tasks…</div>'; loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
   const list = visibleTasks();
-  const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && r.page !== 'today';
+  const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && S.f.status !== 'archived' && r.page !== 'today';
   const older = showOlder ? `<div style="text-align:center;margin-top:24px"><button class="btn small ghost" data-act="older">Show tasks completed more than ${DONE_WINDOW_DAYS} days ago</button></div>` : '';
-  if (!list.length) { content.innerHTML = `<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : 'No tasks here.'}</div>${older}`; return; }
-  content.innerHTML = (S.view === 'board' ? boardView(list) : listView(list)) + older;
+  const doneShown = doneKeys().has(S.f.status) ? list.filter(isDone) : [];
+  const banner = S.f.status === 'archived'
+    ? `<div class="banner">Archived tasks are hidden everywhere else. Open one to restore it, or select several and press Restore.</div>`
+    : doneShown.length ? `<div class="banner">${doneShown.length} done task${doneShown.length > 1 ? 's' : ''} shown. <button class="btn small" data-act="archiveDone">Archive all of them</button></div>` : '';
+  if (S.view === 'calendar' && S.f.status !== 'archived') { content.innerHTML = banner + calendarView(list); return; }
+  if (!list.length) { content.innerHTML = `${banner}<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : S.f.status === 'archived' ? 'Nothing archived.' : 'No tasks here.'}</div>${S.view === 'board' || S.f.status === 'archived' ? '' : `<div class="group">${qaddRow(S.group === 'status' ? 's:copy_needed' : 'd:none')}</div>`}${older}`; return; }
+  content.innerHTML = banner + (S.view === 'board' && S.f.status !== 'archived' ? boardView(list) : listView(list)) + older;
 }
 
 const collapsed = new Set(JSON.parse(localStorage.getItem('pm.collapsed') || '[]'));
@@ -794,10 +1014,16 @@ function toggleGroup(key) {
 
 function listView(list) {
   const showBrand = S.route.page !== 'brand';
-  return groupTasks(list).map((g) => `<div class="group ${isClosed(g.key) ? 'closed' : ''}">
-    <div class="group-head ${g.cls || ''}" data-toggle="${esc(g.key)}" ${S.group === 'status' && S.route.page !== 'today' ? `data-drop-status="${esc(g.key)}"` : ''}><span class="chev">▾</span>${esc(g.label)} <span class="n">${g.items.length}</span></div>
-    <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''}" data-open="${t.id}" ${S.group === 'status' && S.route.page !== 'today' ? `data-drag="${t.id}"` : ''}>
-      ${dot(t)}
+  const byStatus = S.group === 'status' && S.route.page !== 'today';
+  const arch = S.f.status === 'archived';
+  S.groupIds = new Map();
+  return groupTasks(list).map((g) => { S.groupIds.set(g.key, g.items.map((t) => t.id)); const allSel = g.items.every((t) => S.sel.has(t.id));
+    return `<div class="group ${isClosed(g.key) ? 'closed' : ''}">
+    <div class="group-head ${g.cls || ''}" data-toggle="${esc(g.key)}" ${byStatus && !arch ? `data-drop-status="${esc(g.key)}"` : ''}><span class="chev">▾</span>${esc(g.label)} <span class="n">${g.items.length}</span>
+      <button class="gsel" data-gsel="${esc(g.key)}">${allSel ? 'Unselect' : 'Select all'}</button></div>
+    <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''} ${S.sel.has(t.id) ? 'picked' : ''}" data-open="${t.id}" ${byStatus && !arch ? `data-drag="${t.id}"` : ''}>
+      <button class="pick" data-pick="${t.id}" aria-label="Select task"></button>
+      ${dot(t, !arch)}
       <span class="title" title="${esc(t.title)}">${esc(cleanTitle(t))}</span>
       ${kind(t)}${flag(t.priority)}
       <span class="meta">
@@ -805,7 +1031,7 @@ function listView(list) {
         <span class="when ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true)) || (t.due_at ? 'Due ' + esc(fmtDue(t.due_at)) : '')}</span>
         <span class="who">${avatars(t.assignees)}</span>
       </span>
-    </div>`).join('')}</div></div>`).join('');
+    </div>`).join('')}${arch ? '' : qaddRow(byStatus ? 's:' + g.key : 'd:' + g.key)}</div></div>`; }).join('');
 }
 
 function boardView(list) {
@@ -817,8 +1043,9 @@ function boardView(list) {
     return `<div class="col" data-col="${s.key}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span></div>
       <div class="col-body">${items.map((t) => `<div class="card" data-open="${t.id}" data-drag="${t.id}">
         <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
+        ${kind(t)}
         <div class="meta">${S.route.page === 'brand' ? '' : `<span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>`}${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>` : ''}
-        ${avatars(t.assignees)}</div></div>`).join('')}</div></div>`;
+        ${avatars(t.assignees)}</div></div>`).join('')}${qaddRow('s:' + s.key)}</div></div>`;
   }).join('')}</div>`;
 }
 
@@ -832,7 +1059,7 @@ function renderDrawer() {
   const el = document.getElementById('drawer');
   const id = S.route.task;
   if (!id) { el.innerHTML = ''; el.dataset.task = ''; return; }
-  const t = S.tasks.get(id);
+  const t = getTask(id);
   if (!t) {
     el.innerHTML = `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb"></span><button class="btn small ghost" data-act="closeTask">Close</button></div>
       <div class="drawer-body"><p class="empty">Loading…</p></div></div>`;
@@ -857,9 +1084,12 @@ function renderDrawer() {
     <div class="drawer-head">
       <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
       <button class="btn small ghost" data-act="copyLink" data-id="${t.id}">Copy link</button>
-      ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
+      <button class="btn small ghost" data-act="dupTask" data-id="${t.id}">Duplicate</button>
+      ${t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
+      ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
       <button class="btn small ghost" data-act="closeTask">Close</button></div>
     <div class="drawer-body">
+      ${t.archived ? '<div class="banner" style="margin:0 0 14px">This task is archived. Restore it to bring it back to the lists.</div>' : ''}
       <h1 class="title-show">${esc(short)}</h1>
 
       <div class="next-row">
@@ -871,7 +1101,8 @@ function renderDrawer() {
         <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
         <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
         <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
-        <div class="k">Type</div><div class="v"><select data-field="type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select></div>
+        <div class="k">Type</div><div class="v"><select data-field="type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
+          <select data-field="category">${opt('campaign', 'Campaign', t.category || '')}${opt('flow', 'Flow', t.category || '')}${opt('', 'Not an email', t.category || '')}</select></div>
         <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
         <div class="k">Work due</div><div class="v"><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
         <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
@@ -896,7 +1127,7 @@ function renderDrawer() {
 
 async function fetchSingle(id) {
   const { data } = await sb.from('tasks').select('*').eq('id', id).maybeSingle();
-  if (data) { S.tasks.set(id, data); render(); }
+  if (data) { (data.archived ? S.archived : S.tasks).set(id, data); render(); }
   else if (S.route.task === id) { toast('That task was deleted or archived.', { error: true }); closeTask(); }
 }
 
@@ -985,7 +1216,7 @@ function brandsPage() {
     <td style="color:var(--muted)">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main'}</td>
     <td>${safeUrl(b.notion_url) ? cell(b.notion_url) : '<span class="badge warn">missing</span>'}</td><td>${cell(b.figma_url)}</td><td>${cell(b.website_url)}</td><td>${cell(b.klaviyo_url)}</td><td>${cell(b.calendar_url)}</td>
     <td>${[...S.tasks.values()].filter((t) => t.brand_id === b.id && !isDone(t)).length}</td>
-    <td style="text-align:right"><button class="btn small ghost" data-act="editBrand" data-id="${b.id}">Edit</button></td></tr>`).join('')}</table>${toolsBlock()}`;
+    <td style="text-align:right;white-space:nowrap"><button class="btn small ghost" data-act="editBrand" data-id="${b.id}">Edit</button><button class="btn small ghost" data-act="${b.archived ? 'unarchiveBrand' : 'archiveBrand'}" data-id="${b.id}">${b.archived ? 'Unarchive' : 'Archive'}</button><button class="btn small ghost danger" data-act="deleteBrand" data-id="${b.id}">Delete</button></td></tr>`).join('')}</table>${toolsBlock()}`;
 }
 
 // ---------------------------------------------------------------- modals
@@ -1128,7 +1359,7 @@ function statusMenu(btn, id) {
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async (e) => {
   const pop = document.querySelector('.popover');
-  if (pop && !pop.contains(e.target) && !e.target.closest('[data-act="statusMenu"]')) pop.remove();
+  if (pop && !pop.contains(e.target) && !e.target.closest('[data-act="statusMenu"], [data-act="brandMenu"]')) pop.remove();
   const a = e.target.closest('[data-act]');
   if (a) {
     const act = a.dataset.act; const id = a.dataset.id;
@@ -1139,7 +1370,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'setStatus') { document.querySelector('.popover')?.remove(); await setStatus(id, a.dataset.status); }
       else if (act === 'newTask') newTaskModal();
       else if (act === 'newBrand') brandModal(null);
-      else if (act === 'editBrand') brandModal(id);
+      else if (act === 'editBrand') { document.querySelector('.popover')?.remove(); brandModal(id); }
       else if (act === 'closeModal') closeModal();
       else if (act === 'closeTask') closeTask();
       else if (act === 'profile') profileModal();
@@ -1147,15 +1378,17 @@ document.addEventListener('click', async (e) => {
       else if (act === 'menu') document.getElementById('side').classList.toggle('open');
       else if (act === 'older') { a.disabled = true; await loadOlderDone(); render(); }
       else if (act === 'copyLink') { await navigator.clipboard.writeText(location.href); toast('Link copied'); }
-      else if (act === 'archiveTask') {
-        if (!confirm('Archive this task? It disappears from every list.')) return;
-        if (await updateTask(id, { archived: true })) { S.tasks.delete(id); closeTask(); toast('Task archived'); }
-      } else if (act === 'deleteTask') {
-        if (!confirm('Delete this task for good? This cannot be undone.')) return;
-        const { error } = await sb.from('tasks').delete().eq('id', id);
-        if (error) throw error;
-        S.tasks.delete(id); closeTask(); toast('Task deleted');
-      } else if (act === 'delComment') {
+      else if (act === 'archiveTask') { closeTask(); await archiveTasks([id]); }
+      else if (act === 'restoreTask') { await restoreTasks([id]); }
+      else if (act === 'deleteTask') { await deleteTasks([id]); }
+      else if (act === 'dupTask') { await duplicateTask(id); }
+      else if (act === 'bulkArchive') { await archiveTasks([...S.sel]); }
+      else if (act === 'bulkRestore') { const ids = [...S.sel]; S.sel.clear(); await restoreTasks(ids); }
+      else if (act === 'bulkDelete') { await deleteTasks([...S.sel]); }
+      else if (act === 'bulkClear') { S.sel.clear(); render(); }
+      else if (act === 'archiveDone') { const ids = visibleTasks().filter(isDone).map((t) => t.id); if (ids.length && confirm(`Archive ${ids.length} done tasks? You can restore them from the Archived tab.`)) await archiveTasks(ids); }
+      else if (act === 'qaddCancel') { S.qadd = null; render(); }
+      else if (act === 'delComment') {
         if (!confirm('Delete this comment?')) return;
         const { error } = await sb.from('comments').delete().eq('id', id);
         if (error) throw error;
@@ -1171,6 +1404,10 @@ document.addEventListener('click', async (e) => {
       else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
       else if (act === 'editPerson') personModal(id);
       else if (act === 'newTool') toolModal(null);
+      else if (act === 'brandMenu') brandMenu(a, id);
+      else if (act === 'archiveBrand') { document.querySelector('.popover')?.remove(); await setBrandArchived(id, true); }
+      else if (act === 'unarchiveBrand') { document.querySelector('.popover')?.remove(); await setBrandArchived(id, false); }
+      else if (act === 'deleteBrand') { document.querySelector('.popover')?.remove(); await deleteBrand(id); }
       else if (act === 'editTool') toolModal(id);
       else if (act === 'theme') toggleTheme();
       else if (act === 'finder') finder();
@@ -1179,13 +1416,23 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if (e.target.closest('a')) { document.getElementById('side')?.classList.remove('open'); return; }
+  const pk = e.target.closest('[data-pick]');
+  if (pk) { const id = pk.dataset.pick; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); render(); return; }
+  const gs = e.target.closest('[data-gsel]');
+  if (gs) { const ids = S.groupIds?.get(gs.dataset.gsel) || []; const all = ids.every((id) => S.sel.has(id)); ids.forEach((id) => (all ? S.sel.delete(id) : S.sel.add(id))); render(); return; }
+  const qa = e.target.closest('[data-qadd]');
+  if (qa) { S.qadd = qa.dataset.qadd; render(); document.querySelector('.qadd input[name=title]')?.focus(); return; }
+  const cl = e.target.closest('[data-cal]');
+  if (cl) { const n = +cl.dataset.cal; const m = S.cal || new Date(); S.cal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); return; }
+  const dg = e.target.closest('[data-dash]');
+  if (dg) { S.dashGroup = dg.dataset.dash; localStorage.setItem('pm.dashGroup', S.dashGroup); render(); return; }
   const sec = e.target.closest('[data-sec]');
   if (sec) { const set = new Set(JSON.parse(localStorage.getItem('pm.sec') || '[]')); const k = sec.dataset.sec; set.has(k) ? set.delete(k) : set.add(k); localStorage.setItem('pm.sec', JSON.stringify([...set])); render(); return; }
   const row = e.target.closest('[data-open]');
   if (row) openTask(row.dataset.open);
   const tg = e.target.closest('[data-toggle]'); if (tg) { toggleGroup(tg.dataset.toggle); return; }
   const ft = e.target.closest('[data-f-tab]');
-  if (ft) { const v = ft.dataset.fTab; S.f.status = v === 'done' ? ([...doneKeys()][0] || 'all') : v; render(); return; }
+  if (ft) { const v = ft.dataset.fTab; S.f.status = v === 'done' ? ([...doneKeys()][0] || 'all') : v; S.sel.clear(); S.qadd = null; render(); return; }
   const g = e.target.closest('[data-group]'); if (g) { S.group = g.dataset.group; localStorage.setItem('pm.group', S.group); render(); }
   const v = e.target.closest('[data-view]'); if (v) { S.view = v.dataset.view; localStorage.setItem('pm.view', S.view); render(); }
 });
@@ -1208,6 +1455,12 @@ document.addEventListener('change', async (e) => {
     if (el.dataset.f === 'bgroup') { localStorage.setItem('pm.bgroup', el.value); if (S.f.brand && brandOf(S.f.brand)?.brand_group !== el.value) S.f.brand = ''; }
     render(); return;
   }
+  if (el.dataset.bulk) {
+    const v = el.value; const ids = [...S.sel]; el.value = '';
+    if (v && el.dataset.bulk === 'status') await bulkStatus(ids, v);
+    if (v && el.dataset.bulk === 'assign') await bulkAssign(ids, v);
+    return;
+  }
   if (el.dataset.role) {
     const { error } = await sb.from('profiles').update({ role: el.value }).eq('id', el.dataset.role);
     if (error) toast(errMsg(error), { error: true }); else toast('Role updated');
@@ -1223,6 +1476,7 @@ document.addEventListener('change', async (e) => {
   const field = el.dataset.field;
   if (field === 'brand_id') await updateTask(id, { brand_id: el.value });
   if (field === 'priority') await updateTask(id, { priority: el.value || null });
+  if (field === 'category') await updateTask(id, { category: el.value || null });
   if (field === 'due_date') await updateTask(id, { due_at: el.value ? `${el.value}T12:00:00Z` : null });
   if (field === 'type') {
     const patch = { type: el.value };
@@ -1248,13 +1502,16 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
   if (e.key === 'Escape') {
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
+    else if (S.qadd) { S.qadd = null; render(); }
     else if (document.getElementById('modal')?.innerHTML) closeModal();
     else if (S.route.task) closeTask();
+    else if (S.sel.size) { S.sel.clear(); render(); }
   }
   if (e.key === 'Enter' && e.target.dataset?.field === 'title') { e.preventDefault(); e.target.blur(); }
 });
 
 document.addEventListener('submit', async (e) => {
+  if (e.target.dataset.qform) { e.preventDefault(); await quickAdd(e.target); return; }
   if (e.target.id !== 'cform') return;
   e.preventDefault();
   const ta = document.getElementById('cbody'); const body = ta.value.trim(); if (!body) return;
