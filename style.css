@@ -614,3 +614,21 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .content:has(> .board) { padding-bottom: 12px; }
 .cfoot:has(> .avatars:only-child:empty) { display: none; }
 .props textarea.title-input { overflow: hidden; }
+
+/* sidebar brand ordering */
+.nav-row[data-bd] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.nav-row[data-bd].ins-before { box-shadow: 0 -2px 0 var(--accent); border-radius: 0; }
+.nav-row[data-bd].ins-after { box-shadow: 0 2px 0 var(--accent); border-radius: 0; }
+.nav-row.drag-ghost { display: flex; }
+
+/* brand names are always shown in full; long ones wrap */
+:root, [data-theme="light"] { --side: 268px; }
+.nav-row[data-brand] { position: relative; }
+.nav-row[data-brand] .nav-item { white-space: normal; padding-right: 58px; align-items: center; }
+.nav-row[data-brand] .name { overflow: visible; text-overflow: clip; overflow-wrap: anywhere; min-width: 0; line-height: 1.35; }
+.nav-row[data-brand] .logo-tile { flex: none; }
+.nav-row[data-brand] .count { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); }
+.nav-row[data-brand] .notion-link { position: absolute; right: 28px; top: 50%; transform: translateY(-50%); margin: 0; }
+.nav-row[data-brand] .notion-link.more { right: 4px; }
+.nav-row[data-brand]:hover .count, .nav-row[data-brand].on .count { visibility: hidden; }
+@media (max-width: 900px) { .nav-row[data-brand] .count { visibility: hidden; } }

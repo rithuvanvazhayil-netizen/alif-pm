@@ -973,6 +973,86 @@ async function sortByDate(ids) {
 }
 const arranged = (items) => items.some((t) => (t.sort_order ?? null) !== null);
 
+// ---- admin: drag brands in the sidebar into any order (within Main or LTV Lab)
+let bdrag = null;
+function brandSpot(x, y) {
+  const row = document.elementFromPoint(x, y)?.closest('#side .nav-row[data-bd]');
+  if (!row || row.dataset.bd === bdrag.id || row.dataset.groupKey !== bdrag.group) return null;
+  const r = row.getBoundingClientRect();
+  return { row, id: row.dataset.bd, before: y < r.top + r.height / 2 };
+}
+function brandGhost(d) {
+  const r = d.row.getBoundingClientRect();
+  d.ghost = d.row.cloneNode(true); d.ghost.removeAttribute('data-bd');
+  d.ghost.classList.add('drag-ghost'); d.ghost.style.width = r.width + 'px';
+  d.dx = d.x - r.left; d.dy = d.y - r.top;
+  document.body.appendChild(d.ghost);
+  document.body.classList.add('is-dragging');
+  d.ghost.style.transform = `translate(${d.x - d.dx}px, ${d.y - d.dy}px)`;
+}
+const markBrand = (spot) => {
+  document.querySelectorAll('#side .ins-before, #side .ins-after').forEach((n) => n.classList.remove('ins-before', 'ins-after'));
+  spot?.row.classList.add(spot.before ? 'ins-before' : 'ins-after');
+};
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const row = e.target.closest('#side .nav-row[data-bd]');
+  if (!row || e.target.closest('button, .notion-link')) return;
+  const d = bdrag = { id: row.dataset.bd, group: row.dataset.groupKey, row, x: e.clientX, y: e.clientY, ghost: null, touch: e.pointerType === 'touch' };
+  if (d.touch) d.timer = setTimeout(() => { if (bdrag === d && !d.ghost) { brandGhost(d); navigator.vibrate?.(15); } }, 380);
+});
+document.addEventListener('touchmove', (e) => { if (bdrag?.ghost) e.preventDefault(); }, { passive: false });
+document.addEventListener('pointermove', (e) => {
+  if (!bdrag) return;
+  if (!bdrag.ghost) {
+    if (Math.hypot(e.clientX - bdrag.x, e.clientY - bdrag.y) < 6) return;
+    if (bdrag.touch) { clearTimeout(bdrag.timer); bdrag = null; return; }   // a swipe: let the list scroll
+    brandGhost(bdrag);
+  }
+  bdrag.ghost.style.transform = `translate(${e.clientX - bdrag.dx}px, ${e.clientY - bdrag.dy}px)`;
+  const list = document.querySelector('.side-scroll');
+  if (list) {
+    const r = list.getBoundingClientRect();
+    if (e.clientY < r.top + 36) list.scrollTop -= 12; else if (e.clientY > r.bottom - 36) list.scrollTop += 12;
+  }
+  markBrand(brandSpot(e.clientX, e.clientY));
+});
+function endBrandDrag(e, cancel) {
+  if (!bdrag) return;
+  const d = bdrag; clearTimeout(d.timer);
+  const spot = d.ghost && !cancel ? brandSpot(e.clientX, e.clientY) : null;
+  bdrag = null;
+  if (!d.ghost) return;               // a normal click: open the brand
+  d.ghost.remove(); document.body.classList.remove('is-dragging'); markBrand(null);
+  suppressClick = true; setTimeout(() => { suppressClick = false; }, 50);
+  if (spot) placeBrand(d.id, spot.id, spot.before);
+}
+document.addEventListener('pointerup', (e) => endBrandDrag(e, false));
+document.addEventListener('pointercancel', (e) => endBrandDrag(e, true));
+const byPosition = (a, b) => (a.position - b.position) || a.name.localeCompare(b.name);
+async function saveBrandPositions(positions) {
+  S.brands = S.brands.map((b) => (positions.has(b.id) ? { ...b, position: positions.get(b.id) } : b)).sort(byPosition);
+  render();
+  const res = await Promise.all([...positions].map(([id, position]) => sb.from('brands').update({ position }).eq('id', id).select().maybeSingle()));
+  const bad = res.find((r) => r.error || !r.data);
+  if (!bad) return true;
+  toast('Order not saved: ' + errMsg(bad.error || { message: 'Please refresh and try again.' }), { error: true });
+  const { data } = await sb.from('brands').select('*').order('position').order('name');
+  if (data) S.brands = data;
+  render(); return false;
+}
+async function placeBrand(id, targetId, before) {
+  const moved = brandOf(id); if (!moved) return;
+  const group = moved.brand_group || 'main';
+  const ids = S.brands.filter((b) => !b.archived && (b.brand_group || 'main') === group).sort(byPosition).map((b) => b.id).filter((x) => x !== id);
+  const at = ids.indexOf(targetId); if (at < 0) return;
+  ids.splice(before ? at : at + 1, 0, id);
+  const next = new Map(ids.map((x, i) => [x, i + 1]).filter(([x, i]) => brandOf(x).position !== i));
+  if (!next.size) return;
+  const old = new Map([...next.keys()].map((x) => [x, brandOf(x).position]));
+  if (await saveBrandPositions(next)) toast(`${moved.name} moved`, { undo: () => saveBrandPositions(old) });
+}
+
 // ---- archived tasks, selection, quick add, calendar
 const getTask = (id) => S.tasks.get(id) || S.archived.get(id);
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -1058,10 +1138,10 @@ function bulkBar() {
   document.body.classList.add('selecting');
   const archivedView = S.f.status === 'archived';
   el.innerHTML = `<div class="bulk"><b>${ids.length} selected</b>
-    ${archivedView ? `<button class="btn small" data-act="bulkRestore">Restore</button>` : `
+    ${archivedView ? (isAdmin() ? '<button class="btn small" data-act="bulkRestore">Restore</button>' : '') : `
     <select class="ghost-select" data-bulk="status"><option value="">Move to…</option>${S.statuses.map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select>
     <select class="ghost-select" data-bulk="assign"><option value="">Assign…</option>${S.profiles.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}<option value="none">Nobody</option></select>
-    <button class="btn small" data-act="bulkArchive">Archive</button>`}
+    ${isAdmin() ? '<button class="btn small" data-act="bulkArchive">Archive</button>' : ''}`}
     ${isAdmin() ? `<button class="btn small ghost danger" data-act="bulkDelete">Delete</button>` : ''}
     <button class="btn small ghost" data-act="bulkClear" title="Clear selection (Esc)">✕</button></div>`;
 }
@@ -1141,8 +1221,8 @@ function renderSide() {
   const nav = (hash, label, n, on, icon = '') => `<div class="nav-row ${on ? 'on' : ''}"><a class="nav-item" href="${hash}">${icon}<span class="name">${label}</span><span class="count">${n}</span></a></div>`;
   const brandRow = (b) => {
     const nu = safeUrl(b.notion_url);
-    return `<div class="nav-row ${r.page === 'brand' && r.id === b.id ? 'on' : ''}">
-      <a class="nav-item" href="#/brand/${b.id}">${brandLogo(b, 18)}<span class="name">${esc(b.name)}</span><span class="count">${count((t) => t.brand_id === b.id)}</span></a>
+    return `<div class="nav-row ${r.page === 'brand' && r.id === b.id ? 'on' : ''}" data-brand ${isAdmin() ? `data-bd="${b.id}" data-group-key="${esc(b.brand_group || 'main')}"` : ''}>
+      <a class="nav-item" href="#/brand/${b.id}" draggable="false">${brandLogo(b, 18)}<span class="name">${esc(b.name)}</span><span class="count">${count((t) => t.brand_id === b.id)}</span></a>
       ${nu ? `<a class="notion-link" href="${esc(nu)}" target="_blank" rel="noopener" title="Open ${esc(b.name)} in Notion">${ICON.notion}</a>` : ''}
       ${isAdmin() ? `<button class="notion-link more" data-act="brandMenu" data-id="${b.id}" title="Brand options">⋯</button>` : ''}
     </div>`;
@@ -1181,7 +1261,7 @@ function filterBar(showBrand) {
   const tab = (v, l) => `<button data-f-tab="${v}" class="${(v === 'done' ? doneSet.has(f.status) : f.status === v) ? 'on' : ''}">${l}</button>`;
   return `<div class="toolbar">
     <label class="search">${ICON.search}<input placeholder="Search" value="${esc(f.q)}" data-f="q" data-keep="search"></label>
-    ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}${tab('archived', 'Archived')}</span><span class="sep"></span>` : ''}
+    ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}${isAdmin() ? tab('archived', 'Archived') : ''}</span><span class="sep"></span>` : ''}
     ${r.page !== 'mine' ? `<select class="ghost-select ${f.who ? 'set' : ''}" data-f="who">${opt('', 'Anyone', f.who)}${opt(S.me.id, 'Me', f.who)}${opt('none', 'Unassigned', f.who)}
       ${active.filter((p) => p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>` : ''}
     ${showBrand && r.page !== 'mine' ? `<select class="ghost-select ${f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brand groups', f.bgroup)}${GROUPS.slice(0, 2).map(([k, l]) => opt(k, l, f.bgroup)).join('')}</select>` : ''}
@@ -1274,7 +1354,7 @@ function renderMain() {
   const doneShown = doneKeys().has(S.f.status) ? list.filter(isDone) : [];
   const banner = S.f.status === 'archived'
     ? `<div class="banner">Archived tasks are hidden everywhere else. Open one to restore it, or select several and press Restore.</div>`
-    : doneShown.length ? `<div class="banner">${doneShown.length} done task${doneShown.length > 1 ? 's' : ''} shown. <button class="btn small" data-act="archiveDone">Archive all of them</button></div>` : '';
+    : doneShown.length && isAdmin() ? `<div class="banner">${doneShown.length} done task${doneShown.length > 1 ? 's' : ''} shown. <button class="btn small" data-act="archiveDone">Archive all of them</button></div>` : '';
   if (S.view === 'calendar' && S.f.status !== 'archived') { content.innerHTML = head + banner + calendarView(list); return; }
   if (!list.length && hasFilters()) { content.innerHTML = `${head}${banner}<div class="empty">No tasks match your filters.<br><br><button class="btn small" data-act="clearFilters">Clear filters</button></div>${older}`; return; }
   if (!list.length) { content.innerHTML = `${head}${banner}<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : S.f.status === 'archived' ? 'Nothing archived.' : 'No tasks here.'}</div>${S.view === 'board' || S.f.status === 'archived' ? '' : `<div class="group">${qaddRow(S.group === 'status' ? 's:copy_needed' : 'd:none')}</div>`}${older}`; return; }
@@ -1375,12 +1455,12 @@ function renderDrawer() {
       <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
       <button class="btn small ghost" data-act="copyLink" data-id="${t.id}">Copy link</button>
       <button class="btn small ghost" data-act="dupTask" data-id="${t.id}">Duplicate</button>
-      ${t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
+      ${!isAdmin() ? '' : t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
       ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
       <button class="btn small ghost" data-act="closeTask">Close</button></div>
     <div class="drawer-cols">
     <div class="drawer-body t-main">
-      ${t.archived ? '<div class="banner" style="margin:0 0 14px">This task is archived. Restore it to bring it back to the lists.</div>' : ''}
+      ${t.archived ? `<div class="banner" style="margin:0 0 14px">This task is archived. ${isAdmin() ? 'Restore it to bring it back to the lists.' : 'Ask your admin if it should come back.'}</div>` : ''}
       <h1 class="title-show">${esc(short)}</h1>
 
       <div class="next-row">
