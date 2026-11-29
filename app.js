@@ -416,6 +416,10 @@ function cleanTitle(t) {
   s = s.replace(/^(design(ed)? email|plain[\s-]?text( email)?|sms|campaign)\s*·\s*/i, '');
   s = s.replace(/^((mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?((\d{1,2}\s+[a-z]{3,9})|([a-z]{3,9}\s+\d{1,2}))\s*·\s*/i, '');
   s = s.replace(/^(design(ed)? email|plain[\s-]?text( email)?|sms)\s*·\s*/i, '');
+  // drop trailing tag segments like "· Design · Send 2026-11-15" (type and date are shown elsewhere)
+  const parts = s.split(' · ');
+  while (parts.length > 1 && /^(send\b.*|.{0,30}\bdesign\b.{0,30}|plain[\s-]?text.{0,20}|sms|campaign|email \d+ of \d+)$/i.test(parts[parts.length - 1].trim())) parts.pop();
+  s = parts.join(' · ').replace(/[\s·:|-]+$/g, '');
   s = sentence(s).replace(/^flow: /i, 'Flow: ');
   return s || t.title;
 }
