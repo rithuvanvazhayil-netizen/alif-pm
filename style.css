@@ -148,8 +148,10 @@ button.dot:hover { box-shadow: 0 0 0 4px #ececee; }
 .saved { color: var(--faint); font-size: 12px; }
 .saved.err { color: var(--danger); }
 .drawer-body { flex: 1; overflow-y: auto; padding: 26px 40px 60px; }
-.title-input { width: 100%; border: 0; font-size: 22px; font-weight: 650; letter-spacing: -.015em; padding: 0; outline: none; background: none; resize: none; line-height: 1.3; }
-.full-title { color: var(--faint); font-size: 12px; margin-top: 4px; }
+.title-show { font-size: 24px; font-weight: 650; letter-spacing: -.02em; line-height: 1.3; margin: 0; }
+.props textarea.title-input { width: 100%; border: 1px solid transparent; border-radius: 7px; padding: 5px 8px; margin-left: -8px; font-size: 13.5px; color: var(--muted); background: transparent; resize: none; outline: none; line-height: 1.45; }
+.props textarea.title-input:hover { background: var(--hover); }
+.props textarea.title-input:focus { border-color: var(--line); background: #fff; color: var(--text); }
 .next-row { display: flex; align-items: center; gap: 10px; margin: 18px 0 22px; }
 .status-btn { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 500; }
 .status-btn:hover { background: var(--hover); }

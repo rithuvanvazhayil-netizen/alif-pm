@@ -608,6 +608,11 @@ function boardView(list) {
 }
 
 // ---------------------------------------------------------------- drawer
+function linkField(t, field, label, ph) {
+  const u = safeUrl(t[field]);
+  if (u && S.editLink !== field) return `<span class="time-pair"><a class="qlink" href="${esc(u)}" target="_blank" rel="noopener">${label}<span style="color:var(--faint)">↗</span></a><button class="btn small ghost" data-act="editLink" data-field-name="${field}">Change</button></span>`;
+  return `<input class="link" data-field="${field}" data-keep="${field}" placeholder="${ph}" value="${esc(t[field] || '')}">`;
+}
 function renderDrawer() {
   const el = document.getElementById('drawer');
   const id = S.route.task;
@@ -624,7 +629,7 @@ function renderDrawer() {
     if (x === document.activeElement || pending.has(id + ':' + x.dataset.field)) keepVals[x.dataset.field] = x.value;
   });
   const wasEditing = el.dataset.task === id && S.editDesc;
-  if (el.dataset.task !== id) S.editDesc = false;
+  if (el.dataset.task !== id) { S.editDesc = false; S.editLink = null; }
   el.dataset.task = id;
   const b = brandOf(t.brand_id); const next = nextStatus(t); const st = statusOf(t.status);
   const inp = toInputs(t);
@@ -640,8 +645,7 @@ function renderDrawer() {
       ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
       <button class="btn small ghost" data-act="closeTask">Close</button></div>
     <div class="drawer-body">
-      <textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea>
-      ${short !== t.title ? `<div class="full-title">Shown in lists as “${esc(short)}”</div>` : ''}
+      <h1 class="title-show">${esc(short)}</h1>
 
       <div class="next-row">
         <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}</button>
@@ -649,17 +653,18 @@ function renderDrawer() {
       </div>
 
       <div class="props">
+        <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
         <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
         <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
         <div class="k">Type</div><div class="v"><select data-field="type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select></div>
         <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
         <div class="k">Work due</div><div class="v"><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
         <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
-        <div class="k">Copy doc</div><div class="v"><input class="link" data-field="copy_doc_url" data-keep="copy" placeholder="Paste a Google Doc link" value="${esc(t.copy_doc_url || '')}"></div>
-        <div class="k">Figma</div><div class="v"><input class="link" data-field="figma_url" data-keep="figma" placeholder="Paste a Figma link" value="${esc(t.figma_url || '')}"></div>
+        <div class="k">Copy doc</div><div class="v">${linkField(t, 'copy_doc_url', 'Google Doc', 'Paste a Google Doc link')}</div>
+        <div class="k">Figma</div><div class="v">${linkField(t, 'figma_url', 'Figma file', 'Paste a Figma link')}</div>
       </div>
 
-      <div class="quick-links">${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(t.copy_doc_url, 'Copy doc')}${qlink(t.figma_url, 'Figma')}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}</div>
+      <div class="quick-links">${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}</div>
 
       <div class="section-title">Brief &amp; copy <button class="btn small ghost" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
       ${wasEditing
@@ -939,6 +944,7 @@ document.addEventListener('click', async (e) => {
         await reloadProfiles(); render(); toast(p.active ? 'Access removed' : `${p.name} approved`);
       } else if (act === 'resetPw') resetPwModal(id);
       else if (act === 'newPerson') personModal(null);
+      else if (act === 'editLink') { S.editLink = a.dataset.fieldName; render(); document.querySelector(`[data-field="${S.editLink}"]`)?.focus(); }
       else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
       else if (act === 'editPerson') personModal(id);
     } catch (ex) { toast(errMsg(ex), { error: true }); }
@@ -1001,6 +1007,7 @@ document.addEventListener('focusout', (e) => {
   if (!id || !f) return;
   const key = id + ':' + f;
   if (pending.has(key)) { const p = pending.get(key); clearTimeout(p.timer); pending.delete(key); saveField(p.id, p.field, p.value); }
+  if (f === S.editLink) { S.editLink = null; setTimeout(scheduleRender, 50); }
 });
 
 document.addEventListener('keydown', (e) => {
