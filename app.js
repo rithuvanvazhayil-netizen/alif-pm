@@ -16,7 +16,7 @@ const S = {
   route: { page: 'today', id: null, task: null },
   view: localStorage.getItem('pm.view') || 'list',
   group: localStorage.getItem('pm.group') || 'date',
-  f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: localStorage.getItem('pm.bgroup') || '' },
+  f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' },
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   dashGroup: localStorage.getItem('pm.dashGroup') || 'main',
   comments: [], activity: [],
@@ -264,10 +264,12 @@ function go(hash) { if (location.hash === hash) onRoute(); else location.hash = 
 function openTask(id) { go(basePath() + '/t/' + id); }
 function closeTask() { flushPending(); go(basePath()); }
 let lastTask = null;
+function resetFilters() { Object.assign(S.f, { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' }); }
+const hasFilters = () => !!(S.f.q || S.f.type || S.f.who || S.f.brand || S.f.bgroup);
 function onRoute() {
   const before = S.route.page + '/' + S.route.id;
   parseRoute();
-  if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.qadd = null; }
+  if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.qadd = null; resetFilters(); }
   document.querySelector('.popover')?.remove();
   document.getElementById('side')?.classList.remove('open'); document.body.classList.remove('side-open');
   if (S.route.task !== lastTask) { S.comments = []; S.activity = []; S.cdraft = ''; if (S.route.task) loadTaskExtras(S.route.task); }
@@ -1044,6 +1046,7 @@ function renderMain() {
     ? `<div class="banner">Archived tasks are hidden everywhere else. Open one to restore it, or select several and press Restore.</div>`
     : doneShown.length ? `<div class="banner">${doneShown.length} done task${doneShown.length > 1 ? 's' : ''} shown. <button class="btn small" data-act="archiveDone">Archive all of them</button></div>` : '';
   if (S.view === 'calendar' && S.f.status !== 'archived') { content.innerHTML = banner + calendarView(list); return; }
+  if (!list.length && hasFilters()) { content.innerHTML = `${banner}<div class="empty">No tasks match your filters.<br><br><button class="btn small" data-act="clearFilters">Clear filters</button></div>${older}`; return; }
   if (!list.length) { content.innerHTML = `${banner}<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : S.f.status === 'archived' ? 'Nothing archived.' : 'No tasks here.'}</div>${S.view === 'board' || S.f.status === 'archived' ? '' : `<div class="group">${qaddRow(S.group === 'status' ? 's:copy_needed' : 'd:none')}</div>`}${older}`; return; }
   content.innerHTML = banner + (S.view === 'board' && S.f.status !== 'archived' ? boardView(list) : listView(list)) + older;
 }
@@ -1449,6 +1452,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'bulkDelete') { await deleteTasks([...S.sel]); }
       else if (act === 'bulkClear') { S.sel.clear(); render(); }
       else if (act === 'archiveDone') { const ids = visibleTasks().filter(isDone).map((t) => t.id); if (ids.length && confirm(`Archive ${ids.length} done tasks? You can restore them from the Archived tab.`)) await archiveTasks(ids); }
+      else if (act === 'clearFilters') { resetFilters(); render(); }
       else if (act === 'qaddCancel') { S.qadd = null; S.qaddDraft = ''; render(); }
       else if (act === 'delComment') {
         if (!confirm('Delete this comment?')) return;
@@ -1515,7 +1519,7 @@ document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.f && el.dataset.f !== 'q') {
     S.f[el.dataset.f] = el.value; S.sel.clear();
-    if (el.dataset.f === 'bgroup') { localStorage.setItem('pm.bgroup', el.value); if (S.f.brand && brandOf(S.f.brand)?.brand_group !== el.value) S.f.brand = ''; }
+    if (el.dataset.f === 'bgroup' && S.f.brand && brandOf(S.f.brand)?.brand_group !== el.value) S.f.brand = '';
     render(); return;
   }
   if (el.dataset.qbrand) { localStorage.setItem('pm.lastBrand', el.value); return; }
