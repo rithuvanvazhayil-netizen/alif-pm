@@ -9,7 +9,7 @@ const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
 
 // ---------------------------------------------------------------- state
 const S = {
-  session: null, me: null, ccount: new Map(), showActivity: !!localStorage.getItem('pm.activity'),
+  session: null, me: null, labels: [], cfiles: [], editComment: null, ccount: new Map(), showActivity: !!localStorage.getItem('pm.activity'),
   profiles: [], brands: [], statuses: [], types: [],
   tasks: new Map(),
   loaded: false, olderDoneLoaded: false,
@@ -151,8 +151,13 @@ async function loadAll() {
   if (S.olderDoneLoaded) for (const [id, t] of S.tasks) if (!m.has(id) && isDone(t)) m.set(id, t);
   for (const [id, patch] of S.dirty) { const t = m.get(id); if (t) m.set(id, { ...t, ...patch }); }  // unsaved local edits win
   S.tasks = m;
+  await loadLabels();
   S.loaded = true;
   loadCommentCounts().then(scheduleRender).catch(() => {});
+}
+async function loadLabels() {
+  const { data } = await sb.from('labels').select('*').order('name');
+  if (data) S.labels = data;
 }
 async function loadCommentCounts() {
   const rows = await fetchAll(() => sb.from('comments').select('task_id').order('id'));
@@ -189,6 +194,7 @@ function subscribe() {
       if (S.route.task && (!tid || tid === S.route.task)) loadTaskExtras(S.route.task);
       clearTimeout(subscribe.counts); subscribe.counts = setTimeout(() => loadCommentCounts().then(scheduleRender).catch(() => {}), 800);
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'labels' }, async () => { await loadLabels(); scheduleRender(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tools' }, async () => { await loadTools(); scheduleRender(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'brands' }, async () => {
       const { data } = await sb.from('brands').select('*').order('position').order('name');
@@ -279,7 +285,7 @@ function onRoute() {
   if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.qadd = null; resetFilters(); }
   document.querySelector('.popover')?.remove();
   document.getElementById('side')?.classList.remove('open'); document.body.classList.remove('side-open');
-  if (S.route.task !== lastTask) { S.comments = []; S.activity = []; S.cdraft = ''; if (S.route.task) loadTaskExtras(S.route.task); }
+  if (S.route.task !== lastTask) { S.comments = []; S.activity = []; S.cdraft = ''; S.cfiles = []; S.editComment = null; document.querySelector('.popover')?.remove(); if (S.route.task) loadTaskExtras(S.route.task); }
   lastTask = S.route.task;
   render();
 }
@@ -434,6 +440,7 @@ function render() {
 
 // ---- small icons
 const ICON = {
+  clip: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13 7.5l-5 5a3 3 0 01-4.3-4.2l5.4-5.4a2 2 0 012.9 2.8l-5.3 5.4a1 1 0 01-1.5-1.4l4.8-4.9"/></svg>',
   clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg>',
   lines: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg>',
   chat: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3h10v8H7l-3 2.5V11H3z"/></svg>',
@@ -533,27 +540,33 @@ function dot(t, clickable = true) {
 const avatars = (ids) => `<span class="avatars">${ids.slice(0, 2).map((id) => `<span class="av" title="${esc(pname(id))}">${esc(initials(pname(id)))}</span>`).join('')}${ids.length > 2 ? `<span class="av">+${ids.length - 2}</span>` : ''}</span>`;
 // ---- design previews (private images; the app asks for short-lived links)
 const covers = new Map(); const wanted = new Set(); let coverTimer = null;
-function coverUrl(path) {
+function fileUrl(bucket, path) {
   if (!path) return '';
-  const hit = covers.get(path);
+  const key = bucket + '|' + path;
+  const hit = covers.get(key);
   if (hit && hit.until > Date.now()) return hit.url;
-  wanted.add(path);
+  wanted.add(key);
   if (!coverTimer) coverTimer = setTimeout(loadCovers, 30);
   return '';
 }
+const coverUrl = (path) => fileUrl('previews', path);
 async function loadCovers() {
-  const paths = [...wanted]; wanted.clear(); coverTimer = null;
-  const { data, error } = await sb.storage.from('previews').createSignedUrls(paths, 86400);
-  const until = Date.now() + 80000 * 1000;
+  const keys = [...wanted]; wanted.clear(); coverTimer = null;
   // remember failures for a minute so a missing file is not asked for again and again
-  for (const p of paths) covers.set(p, { url: '', until: Date.now() + 60000 });
-  if (!error) for (const r of data || []) if (r.signedUrl) covers.set(r.path, { url: r.signedUrl, until });
-  if (!error && (data || []).some((r) => r.signedUrl)) scheduleRender();
+  for (const k of keys) covers.set(k, { url: '', until: Date.now() + 60000 });
+  let found = false;
+  for (const bucket of new Set(keys.map((k) => k.split('|')[0]))) {
+    const paths = keys.filter((k) => k.startsWith(bucket + '|')).map((k) => k.slice(bucket.length + 1));
+    const { data, error } = await sb.storage.from(bucket).createSignedUrls(paths, 86400);
+    if (error) continue;
+    for (const r of data || []) if (r.signedUrl) { covers.set(bucket + '|' + r.path, { url: r.signedUrl, until: Date.now() + 80000 * 1000 }); found = true; }
+  }
+  if (found) scheduleRender();
 }
 // shrink to email width as JPEG so thousands of previews fit in the free storage
-async function shrinkImage(file) {
+async function shrinkImage(file, maxWidth = 600) {
   const img = await createImageBitmap(file);
-  const w = Math.min(600, img.width); const h = Math.round(img.height * w / img.width);
+  const w = Math.min(maxWidth, img.width); const h = Math.round(img.height * w / img.width);
   const c = document.createElement('canvas'); c.width = w; c.height = Math.min(h, 16000);
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, w, h);
   for (const q of [0.82, 0.65, 0.45]) {
@@ -583,6 +596,92 @@ async function removePreview(id) {
   const old = t.cover_path;
   if (await updateTask(id, { cover_path: null })) sb.storage.from('previews').remove([old]);
 }
+const labelsOf = (t) => (t.label_ids || []).map((id) => S.labels.find((l) => l.id === id)).filter(Boolean);
+const LABEL_COLORS = ['#16a34a', '#ca8a04', '#ea580c', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#0d9488'];
+const safeColor = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? c : '#6366f1');
+const labelChips = (t) => labelsOf(t).map((l) => `<span class="tag label" style="--l:${safeColor(l.color)}">${esc(l.name)}</span>`).join('');
+function tagMenu(btn) {
+  document.querySelector('.popover')?.remove();
+  const box = document.createElement('div'); box.className = 'popover tag-pop';
+  box.dataset.color = LABEL_COLORS[S.labels.length % LABEL_COLORS.length];
+  document.body.appendChild(box);
+  drawTagMenu();
+  const r = btn.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(r.left, innerWidth - 276)) + 'px';
+  box.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - box.offsetHeight - 8)) + 'px';
+  box.querySelector('input')?.focus();
+}
+function drawTagMenu() {
+  const box = document.querySelector('.tag-pop'); const t = getTask(S.route.task);
+  if (!box || !t) return;
+  const typed = box.querySelector('input')?.value || '';
+  const on = new Set(t.label_ids || []);
+  box.innerHTML = `<div class="pop-title">Tags</div>
+    <div class="tag-list">${S.labels.map((l) => `<div class="tag-line"><button type="button" data-act="toggleTag" data-id="${l.id}" aria-pressed="${on.has(l.id)}"><span class="tag label" style="--l:${safeColor(l.color)}">${esc(l.name)}</span><span class="hint">${on.has(l.id) ? '✓' : ''}</span></button>${isAdmin() ? `<button type="button" class="tag-edit" data-act="editTag" data-id="${l.id}" title="Rename or delete">✎</button>` : ''}</div>`).join('') || '<div class="pop-note">No tags yet. Make the first one below.</div>'}</div>
+    <form id="newTag"><input class="input" name="name" placeholder="New tag name" maxlength="30" autocomplete="off" required value="${esc(typed)}">
+      <div class="swatches">${LABEL_COLORS.map((c) => `<button type="button" data-act="tagColor" data-id="${c}" style="--l:${c}" class="${box.dataset.color === c ? 'on' : ''}" aria-label="Colour ${c}"></button>`).join('')}</div>
+      <button type="submit" class="btn small primary">Add tag</button></form>`;
+}
+async function toggleTag(taskId, labelId) {
+  const t = getTask(taskId); if (!t) return;
+  const ids = (t.label_ids || []).filter((x) => S.labels.some((l) => l.id === x));
+  const next = ids.includes(labelId) ? ids.filter((x) => x !== labelId) : [...ids, labelId];
+  const saving = updateTask(taskId, { label_ids: next });
+  drawTagMenu(); await saving; drawTagMenu();
+}
+function labelModal(id) {
+  const l = S.labels.find((x) => x.id === id); if (!l) return;
+  document.querySelector('.popover')?.remove();
+  modal(`<h3>Edit tag</h3>
+    <label class="field"><span>Name</span><input class="input" name="name" maxlength="30" required value="${esc(l.name)}"></label>
+    <label class="field"><span>Colour</span><input class="input" name="color" type="color" value="${safeColor(l.color)}" style="height:40px;padding:4px"></label>
+    <button type="button" class="btn small ghost danger" data-act="deleteTag" data-id="${l.id}">Delete this tag from all tasks</button>`,
+  async (fd) => {
+    const name = String(fd.get('name') || '').trim(); if (!name) return 'Name is required.';
+    const { error } = await sb.from('labels').update({ name, color: safeColor(String(fd.get('color'))) }).eq('id', id);
+    if (error) throw /duplicate/i.test(error.message) ? new Error('A tag with that name already exists.') : error;
+    await loadLabels(); render();
+  });
+}
+const fileSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+const isImage = (type) => /^image\/(png|jpe?g|gif|webp)$/.test(type || '');
+function addCommentFiles(files) {
+  for (const file of files) {
+    if (S.cfiles.length >= 6) { toast('Up to 6 files per comment.', { error: true }); break; }
+    if (file.size > 10 * 1048576 && !isImage(file.type)) { toast(`${file.name} is over 10 MB. Share it as a link instead.`, { error: true }); continue; }
+    S.cfiles.push(file);
+  }
+  renderDrawerExtras();
+}
+async function uploadAttachments(taskId, files, done) {
+  for (let file of files) {
+    let name = file.name || 'screenshot.png'; let type = file.type || 'application/octet-stream';
+    if (isImage(type) && file.size > 3 * 1048576) { file = await shrinkImage(file, 1600); type = 'image/jpeg'; name = name.replace(/\.\w+$/, '') + '.jpg'; }
+    const path = `${taskId}/${crypto.randomUUID()}-${name.replace(/[^\w.-]+/g, '_').slice(-60)}`;
+    const up = await sb.storage.from('attachments').upload(path, file, { contentType: type });
+    if (up.error) throw up.error;
+    done.push({ path, name, size: file.size, type });
+  }
+}
+function attachmentsHtml(list, editing) {
+  if (!list?.length) return '';
+  return `<div class="files">${list.map((f) => {
+    const url = fileUrl('attachments', f.path);
+    const remove = editing ? `<button type="button" class="file-x" data-act="dropAttachment" data-id="${esc(f.path)}" title="Remove">✕</button>` : '';
+    const open = url ? `href="${esc(url)}" target="_blank" rel="noopener"` : '';
+    return `<span class="file-wrap">${isImage(f.type) && url ? `<a class="thumb" ${open} title="${esc(f.name)}"><img src="${esc(url)}" alt="${esc(f.name)}" loading="lazy"></a>` : `<a class="file" ${open}>${ICON.clip}<span>${esc(f.name)}</span><small>${fileSize(f.size)}</small></a>`}${remove}</span>`;
+  }).join('')}</div>`;
+}
+async function saveComment(id) {
+  const c = S.comments.find((x) => x.id === id); if (!c) return;
+  const body = document.getElementById('cedit').value.trim();
+  const keep = (c.attachments || []).filter((f) => !S.editDropped.has(f.path));
+  if (!body && !keep.length) { toast('Write something, or delete the comment instead.', { error: true }); return; }
+  const { data, error } = await sb.from('comments').update({ body, attachments: keep, edited_at: new Date().toISOString() }).eq('id', id).select().maybeSingle();
+  if (error || !data) { toast('Not saved: ' + errMsg(error || { message: 'The comment no longer exists.' }), { error: true }); return; }
+  if (S.editDropped.size) sb.storage.from('attachments').remove([...S.editDropped]);
+  S.editComment = null; await loadTaskExtras(S.route.task);
+}
 const avatarTone = (name) => `--h:${[...String(name)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7)}`;
 function cardFoot(t) {
   const d = sendDate(t); const today = d && ymd(d) === ymd(new Date());
@@ -598,7 +697,7 @@ const flag = (p) => p === 'urgent' ? '<span class="flag" title="Urgent">!!</span
 const TYPE_TAG = { design: ['Design', 'tag-design'], plain_text: ['Plain text', 'tag-plain'], sms: ['SMS', 'tag-sms'] };
 const kind = (t) => {
   const ty = TYPE_TAG[t.type];
-  return `<span class="tags">${ty ? `<span class="tag ${ty[1]}">${ty[0]}</span>` : ''}${t.category ? `<span class="tag ${t.category === 'flow' ? 'tag-flow' : 'tag-camp'}">${t.category === 'flow' ? 'Flow' : 'Campaign'}</span>` : ''}</span>`;
+  return `<span class="tags">${ty ? `<span class="tag ${ty[1]}">${ty[0]}</span>` : ''}${t.category ? `<span class="tag ${t.category === 'flow' ? 'tag-flow' : 'tag-camp'}">${t.category === 'flow' ? 'Flow' : 'Campaign'}</span>` : ''}${labelChips(t)}</span>`;
 };
 
 // ---- brand logo (image with a letter tile behind it, so a broken image never shows)
@@ -624,6 +723,22 @@ function toggleTheme() {
 }
 const ICON_MOON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 9.5A5.5 5.5 0 0 1 6.5 2.5a5.5 5.5 0 1 0 7 7Z"/></svg>';
 const ICON_SUN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1"/></svg>';
+// sidebar icons
+const svg = (d) => `<svg class="nav-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const NAV_IC = {
+  soon: svg('<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>'),
+  mine: svg('<circle cx="8" cy="5.4" r="2.7"/><path d="M3 13.5c.6-2.7 2.6-4 5-4s4.4 1.3 5 4"/>'),
+  all: svg('<path d="M6 4h8M6 8h8M6 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01"/>'),
+  dashboard: svg('<path d="M2.5 13.5h11"/><path d="M4.5 11V8M8 11V3.5M11.5 11V6"/>'),
+  desk: svg('<rect x="3" y="3" width="10" height="11" rx="1.5"/><path d="M6 3V2h4v1"/><path d="M5.8 8.8l1.6 1.6 3-3.2"/>'),
+  brands: svg('<path d="M2.5 2.5h5l6 6-5 5-6-6z"/><path d="M5.4 5.4h.01"/>'),
+  team: svg('<circle cx="6" cy="5.6" r="2.3"/><path d="M1.8 13c.5-2.3 2.2-3.4 4.2-3.4s3.7 1.1 4.2 3.4"/><path d="M10.5 3.6a2.3 2.3 0 010 4.1M12 9.9c1.2.5 1.9 1.5 2.2 3.1"/>'),
+  check: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5.2 8.2l2 2 3.6-4"/>'),
+  images: svg('<rect x="2" y="2.5" width="12" height="9" rx="1.5"/><path d="M3 10l3-3 2.5 2.5L10 8l3.5 3"/><path d="M8 13v1.5M6 13.8l2 1.4 2-1.4"/>'),
+  font: svg('<path d="M2 13l3.6-10h.8L10 13M3.3 9.6h5.4"/><circle cx="12.4" cy="10.6" r="2"/><path d="M14.4 8.6V13"/>'),
+  tool: svg('<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>'),
+};
+const toolIcon = (t) => /review desk/i.test(t.name) ? NAV_IC.desk : /design check/i.test(t.name) ? NAV_IC.check : /extract|image/i.test(t.name) ? NAV_IC.images : /font/i.test(t.name) ? NAV_IC.font : NAV_IC.tool;
 const ICON_GRID = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>';
 
 // ---- dashboard
@@ -922,6 +1037,36 @@ document.addEventListener('pointercancel', (e) => endDrag(e, true));
 document.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
 
 
+// ---- the ⋯ menu on a list or column
+function listMenu(btn, key) {
+  document.querySelector('.popover')?.remove();
+  const ids = S.groupIds?.get(key) || [];
+  const done = S.statuses.some((x) => x.key === key && x.is_done);
+  const hasOrder = arranged(ids.map((id) => getTask(id)).filter(Boolean));
+  const allSel = ids.length > 0 && ids.every((id) => S.sel.has(id));
+  const box = document.createElement('div'); box.className = 'popover'; box.dataset.key = key;
+  box.innerHTML = [
+    ids.length ? `<button data-act="selectList" data-id="${esc(key)}">${allSel ? 'Unselect all' : 'Select all tasks'}</button>` : '',
+    hasOrder ? `<button data-act="sortList" data-id="${esc(key)}">Sort by date</button>` : '',
+    isAdmin() && S.f.status !== 'archived' && (ids.length || done) ? `<button data-act="archiveList" data-id="${esc(key)}">Archive all tasks in this list</button>` : '',
+  ].join('') || '<div class="pop-note">Nothing to do in an empty list.</div>';
+  document.body.appendChild(box);
+  const r = btn.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(r.right - 240, innerWidth - 248)) + 'px';
+  box.style.top = (r.bottom + 6 + box.offsetHeight > innerHeight ? r.top - box.offsetHeight - 6 : r.bottom + 6) + 'px';
+}
+async function archiveList(key) {
+  const status = S.statuses.find((x) => x.key === key);
+  // a finished list should include tasks completed long ago, not only the recent ones on screen
+  if (status?.is_done && !S.olderDoneLoaded) { await loadOlderDone(); render(); }
+  const ids = status && (S.view === 'board' || S.group === 'status') && S.route.page !== 'today'
+    ? visibleTasks().filter((t) => t.status === key).map((t) => t.id)
+    : (S.groupIds?.get(key) || []);
+  if (!ids.length) { toast('This list is empty.'); return; }
+  if (!confirm(`Archive all ${ids.length} task${ids.length > 1 ? 's' : ''} in this list? You can restore them from the Archived tab.`)) return;
+  await archiveTasks(ids);
+}
+
 // ---- manual order
 // which tasks need a new position so that `ids` is the order on screen; usually only the moved one
 function planOrder(ids, id) {
@@ -1070,8 +1215,10 @@ async function loadArchived() {
 
 async function bulkPatch(ids, patch) {
   if (!ids.length) return true;
-  const { error } = await sb.from('tasks').update(patch).in('id', ids);
-  if (error) { toast('Not saved: ' + errMsg(error), { error: true }); return false; }
+  for (let k = 0; k < ids.length; k += 100) {
+    const { error } = await sb.from('tasks').update(patch).in('id', ids.slice(k, k + 100));
+    if (error) { toast('Not saved: ' + errMsg(error), { error: true }); if (k) await loadAll().then(render); return false; }
+  }
   for (const id of ids) {
     const t = getTask(id); if (!t) continue;
     const n = { ...t, ...patch };
@@ -1124,6 +1271,7 @@ async function duplicateTask(id) {
   const t = getTask(id); if (!t) return;
   const flow = flowFor(t);
   const row = { brand_id: t.brand_id, title: t.title + ' (copy)', type: t.type, category: t.category, status: flow[0]?.key || 'copy_needed',
+    label_ids: t.label_ids || [],
     send_at: t.send_at, send_time_set: t.send_time_set, due_at: t.due_at, priority: t.priority, assignees: t.assignees,
     copy_doc_url: t.copy_doc_url, figma_url: t.figma_url, description: t.description };
   const { data, error } = await sb.from('tasks').insert(row).select().single();
@@ -1236,17 +1384,17 @@ function renderSide() {
     <div class="side-head"><span class="logo">A</span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Jump to (⌘K)">⌘K</button></div>
     <div class="side-scroll">
     <nav>
-      ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today')}
-      ${nav('#/mine', 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine')}
-      ${nav('#/all', 'All tasks', open.length || '', r.page === 'all')}
+      ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)}
+      ${nav('#/mine', 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
+      ${nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)}
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
-    ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${ICON_GRID}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
-    ${isAdmin() ? section('admin', 'Only you (admin)', nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard')
-      + S.tools.filter((t) => t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${ICON_GRID}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')
-      + nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands')
-      + nav('#/team', 'Team', S.profiles.filter((p) => !p.active).length ? `${S.profiles.filter((p) => !p.active).length} waiting` : '', r.page === 'team')) : ''}
+    ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
+    ${isAdmin() ? section('admin', 'Only you (admin)', nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard', NAV_IC.dashboard)
+      + S.tools.filter((t) => t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')
+      + nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands', NAV_IC.brands)
+      + nav('#/team', 'Team', S.profiles.filter((p) => !p.active).length ? `${S.profiles.filter((p) => !p.active).length} waiting` : '', r.page === 'team', NAV_IC.team)) : ''}
     </div>
     <div class="side-foot"><span class="av" style="margin:0">${esc(initials(S.me.name))}</span><span class="who" data-act="profile" title="Your profile">${esc(S.me.name)}</span>
       <button class="icon-btn" data-act="theme" title="${darkNow ? 'Light mode' : 'Dark mode'}">${darkNow ? ICON_SUN : ICON_MOON}</button>
@@ -1340,7 +1488,7 @@ function renderMain() {
     if (!b) { top.innerHTML = `<div class="topbar">${menu}<h2>Brand not found</h2></div>`; content.innerHTML = ''; return; }
     title = b.name;
     const ext = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="ext ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${strong ? ICON.notion : ''}${label} ↗</a>` : ''; };
-    sub = `<span class="badge">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main brand'}</span>${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${ext(b.figma_url, 'Figma file')}${ext(b.website_url, 'Website')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
+    sub = `<span class="badge">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main brand'}</span>${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${safeUrl(b.copy_dir_url) ? `<a class="ext strong" href="${esc(safeUrl(b.copy_dir_url))}" target="_blank" rel="noopener">${ICON.lines}Email copy directory ↗</a>` : ''}${ext(b.figma_url, 'Figma file')}${ext(b.website_url, 'Website')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
       ${isAdmin() ? `<a href="#" class="ext" data-act="brandMenu" data-id="${b.id}">Brand options</a>` : ''}`;
   }
   top.innerHTML = `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
@@ -1384,8 +1532,7 @@ function listView(list) {
   return groupTasks(list).map((g) => { S.groupIds.set(g.key, g.items.map((t) => t.id)); const allSel = g.items.every((t) => S.sel.has(t.id));
     return `<div class="group ${isClosed(g.key) ? 'closed' : ''}">
     <div class="group-head ${g.cls || ''}" data-toggle="${esc(g.key)}" ${byStatus && !arch ? `data-drop-status="${esc(g.key)}"` : ''}><span class="chev">▾</span>${esc(g.label)} <span class="n">${g.items.length}</span>
-      ${!arch && arranged(g.items) ? `<button class="gsel gsort" data-gsort="${esc(g.key)}">Sort by date</button>` : ''}
-      <button class="gsel" data-gsel="${esc(g.key)}">${allSel ? 'Unselect' : 'Select all'}</button></div>
+      <button class="list-more" data-act="listMenu" data-id="${esc(g.key)}" title="List options" aria-label="List options">⋯</button></div>
     <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''} ${S.sel.has(t.id) ? 'picked' : ''}" data-open="${t.id}" ${arch ? '' : `data-drag="${t.id}"`}>
       <button class="pick" data-pick="${t.id}" aria-label="Select task"></button>
       ${dot(t, !arch)}
@@ -1407,7 +1554,7 @@ function boardView(list) {
   return `<div class="board">${cols.map((s) => {
     const items = list.filter((t) => t.status === s.key);
     S.groupIds.set(s.key, items.map((t) => t.id));
-    return `<div class="col" data-col="${esc(s.key)}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span>${arranged(items) ? `<button class="gsel gsort" data-gsort="${esc(s.key)}">Sort by date</button>` : ''}</div>
+    return `<div class="col" data-col="${esc(s.key)}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span><button class="list-more" data-act="listMenu" data-id="${esc(s.key)}" title="List options" aria-label="List options">⋯</button></div>
       <div class="col-body">${items.map((t) => { const cover = coverUrl(t.cover_path); return `<div class="card" data-open="${t.id}" data-drag="${t.id}">
         ${t.cover_path ? `<div class="cover">${cover ? `<img src="${esc(cover)}" alt="Design preview" loading="lazy" draggable="false">` : ''}</div>` : ''}
         ${kind(t)}
@@ -1462,19 +1609,23 @@ function renderDrawer() {
     <div class="drawer-body t-main">
       ${t.archived ? `<div class="banner" style="margin:0 0 14px">This task is archived. ${isAdmin() ? 'Restore it to bring it back to the lists.' : 'Ask your admin if it should come back.'}</div>` : ''}
       <h1 class="title-show">${esc(short)}</h1>
+      <div class="tag-row">
+        <select class="tag-pick ${TYPE_TAG[t.type]?.[1] || ''}" data-field="type" title="Type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
+        <select class="tag-pick ${t.category === 'flow' ? 'tag-flow' : ''}" data-field="category" title="Campaign or flow">${opt('campaign', 'Campaign', t.category || '')}${opt('flow', 'Flow', t.category || '')}${opt('', 'Not an email', t.category || '')}</select>
+        ${labelsOf(t).map((l) => `<button class="tag label" style="--l:${safeColor(l.color)}" data-act="toggleTag" data-id="${l.id}" title="Remove this tag">${esc(l.name)} ✕</button>`).join('')}
+        <button class="tag add" data-act="tagMenu">+ Tag</button>
+      </div>
 
       <div class="next-row">
         <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}</button>
         ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
       </div>
 
-      <div class="quick-links top">${qlink(t.copy_doc_url, 'Copy doc')}${t.figma_url ? qlink(t.figma_url, 'Figma design') : qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}<button class="qlink" data-act="pickCover">${ICON.image}${t.cover_path ? 'Replace preview' : 'Add design preview'}</button><input type="file" id="coverFile" accept="image/*" hidden></div>
+      <div class="quick-links top">${qlink(t.copy_doc_url, 'Copy doc')}${t.figma_url ? qlink(t.figma_url, 'Figma design') : qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.copy_dir_url, 'Copy directory', ICON.lines)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}<button class="qlink" data-act="pickCover">${ICON.image}${t.cover_path ? 'Replace preview' : 'Add design preview'}</button><input type="file" id="coverFile" accept="image/*" hidden></div>
 
       <div class="props">
         <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
         <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
-        <div class="k">Type</div><div class="v"><select data-field="type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
-          <select data-field="category">${opt('campaign', 'Campaign', t.category || '')}${opt('flow', 'Flow', t.category || '')}${opt('', 'Not an email', t.category || '')}</select></div>
         <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
         <div class="k">Work due</div><div class="v"><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
         <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
@@ -1523,18 +1674,23 @@ function renderDrawerExtras() {
     if (a.kind === 'send_at') what = a.detail.to ? `set the send date to ${new Date(a.detail.to).toLocaleString()}` : 'removed the send date';
     return `<div class="act">${esc(a.actor ? pname(a.actor) : 'Imported')} ${esc(what)} · ${esc(ago(a.created_at))}</div>`;
   };
-  const ae = document.activeElement; const typing = ae && ae.id === 'cbody'; const caret = typing ? [ae.selectionStart, ae.selectionEnd] : null;
+  const ae = document.activeElement; const typing = ae && (ae.id === 'cbody' || ae.id === 'cedit') ? ae.id : ''; const caret = typing ? [ae.selectionStart, ae.selectionEnd] : null;
   const feed = [...S.comments.map((c) => ({ at: c.created_at, c })), ...(S.showActivity ? S.activity.map((x) => ({ at: x.created_at, x })) : [])]
     .sort((p, q) => String(q.at).localeCompare(String(p.at)));
   box.innerHTML = `<div class="side-title"><b>${ICON.chat}Comments and activity</b><button class="btn small ghost" data-act="toggleActivity">${S.showActivity ? 'Hide history' : 'Show history'}</button></div>
-    <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment…" required rows="2">${esc(draft)}</textarea><button class="btn primary small" type="submit">Send</button></form>
+    <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment, or paste a screenshot…" rows="2">${esc(draft)}</textarea>
+      ${S.cfiles.length ? `<div class="pending">${S.cfiles.map((f, i) => `<span class="file">${ICON.clip}<span>${esc(f.name || 'screenshot.png')}</span><small>${fileSize(f.size)}</small><button type="button" data-act="unpickFile" data-id="${i}" title="Remove">✕</button></span>`).join('')}</div>` : ''}
+      <div class="comment-actions"><button type="button" class="btn small ghost attach" data-act="pickFiles">${ICON.clip}Attach</button><input type="file" id="cfile" multiple hidden><button class="btn primary small" type="submit">Send</button></div></form>
     ${feed.map(({ c, x }) => c
       ? `<div class="comment"><span class="av tone" style="${avatarTone(pname(c.author))}">${esc(initials(pname(c.author)))}</span><div style="flex:1;min-width:0">
-          <div class="by"><b>${esc(pname(c.author))}</b><span title="${esc(new Date(c.created_at).toLocaleString())}">${esc(ago(c.created_at))}</span></div>
-          <div class="bubble body">${linkify(c.body)}</div>
-          ${c.author === S.me.id || isAdmin() ? `<button class="link-btn" data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div></div>`
+          <div class="by"><b>${esc(pname(c.author))}</b><span title="${esc(new Date(c.created_at).toLocaleString())}">${esc(ago(c.created_at))}${c.edited_at ? ' · edited' : ''}</span></div>
+          ${S.editComment === c.id
+            ? `<textarea class="input" id="cedit" data-keep="cedit" rows="3">${esc(S.editDraft)}</textarea>${attachmentsHtml((c.attachments || []).filter((f) => !S.editDropped.has(f.path)), true)}
+               <div class="comment-actions start"><button class="btn small primary" data-act="saveComment" data-id="${c.id}">Save</button><button class="btn small ghost" data-act="cancelComment">Cancel</button></div>`
+            : `${c.body ? `<div class="bubble body">${linkify(c.body)}</div>` : ''}${attachmentsHtml(c.attachments)}
+               <div class="comment-links">${c.author === S.me.id ? `<button class="link-btn edit" data-act="editComment" data-id="${c.id}">Edit</button>` : ''}${c.author === S.me.id || isAdmin() ? `<button class="link-btn" data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div>`}</div></div>`
       : actLine(x)).join('') || '<div class="act">No comments yet.</div>'}`;
-  if (typing) { const c = document.getElementById('cbody'); c.focus(); try { c.setSelectionRange(...caret); } catch {} }
+  if (typing) { const c = document.getElementById(typing); if (c) { c.focus(); try { c.setSelectionRange(...caret); } catch {} } }
 }
 function linkify(text) {
   return esc(text).replace(/https?:\/\/[^\s<>()"']+/g, (u) => { const s = safeUrl(u.replace(/&amp;/g, '&')); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener">${u}</a>` : u; });
@@ -1598,10 +1754,10 @@ function teamPage() {
 function brandsPage() {
   if (!isAdmin()) return '<div class="empty">Admins only.</div>';
   const cell = (u) => { const s = safeUrl(u); return s ? `<a class="u" href="${esc(s)}" target="_blank" rel="noopener">open ↗</a>` : '<span style="color:var(--faint)">—</span>'; };
-  return `<table class="table"><tr><th>Brand</th><th>Group</th><th>Notion brain</th><th>Figma</th><th>Website</th><th>Klaviyo</th><th>Calendar</th><th>Open</th><th></th></tr>
+  return `<table class="table"><tr><th>Brand</th><th>Group</th><th>Notion brain</th><th>Copy directory</th><th>Figma</th><th>Website</th><th>Klaviyo</th><th>Calendar</th><th>Open</th><th></th></tr>
   ${[...S.brands].sort((a, b) => (a.brand_group || '').localeCompare(b.brand_group || '') || a.name.localeCompare(b.name)).map((b) => `<tr style="${b.archived ? 'opacity:.5' : ''}"><td><a href="#/brand/${b.id}" style="display:inline-flex;gap:10px;align-items:center">${brandLogo(b, 22)}${esc(b.name)}</a>${b.archived ? ' <span class="badge">archived</span>' : ''}</td>
     <td style="color:var(--muted)">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main'}</td>
-    <td>${safeUrl(b.notion_url) ? cell(b.notion_url) : '<span class="badge warn">missing</span>'}</td><td>${cell(b.figma_url)}</td><td>${cell(b.website_url)}</td><td>${cell(b.klaviyo_url)}</td><td>${cell(b.calendar_url)}</td>
+    <td>${safeUrl(b.notion_url) ? cell(b.notion_url) : '<span class="badge warn">missing</span>'}</td><td>${cell(b.copy_dir_url)}</td><td>${cell(b.figma_url)}</td><td>${cell(b.website_url)}</td><td>${cell(b.klaviyo_url)}</td><td>${cell(b.calendar_url)}</td>
     <td>${[...S.tasks.values()].filter((t) => t.brand_id === b.id && !isDone(t)).length}</td>
     <td style="text-align:right;white-space:nowrap"><button class="btn small ghost" data-act="editBrand" data-id="${b.id}">Edit</button><button class="btn small ghost" data-act="${b.archived ? 'unarchiveBrand' : 'archiveBrand'}" data-id="${b.id}">${b.archived ? 'Unarchive' : 'Archive'}</button><button class="btn small ghost danger" data-act="deleteBrand" data-id="${b.id}">Delete</button></td></tr>`).join('')}</table>${toolsBlock()}`;
 }
@@ -1658,7 +1814,7 @@ function brandModal(id) {
   modal(`<h3>${id ? 'Edit brand' : 'Add brand'}</h3>
     <label class="field"><span>Name</span><input class="input" name="name" required value="${esc(b.name || '')}"></label>
     <label class="field"><span>Group</span><select class="input" name="brand_group">${GROUPS.map(([k, l]) => `<option value="${k}" ${(b.brand_group || 'main') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    ${f('notion_url', 'Notion brain link', 'https://www.notion.so/…')}${f('figma_url', 'Figma file', 'https://www.figma.com/…')}
+    ${f('notion_url', 'Notion brain link', 'https://www.notion.so/…')}${f('copy_dir_url', 'Email copy directory link', 'https://www.notion.so/…')}${f('figma_url', 'Figma file', 'https://www.figma.com/…')}
     ${f('website_url', 'Website', 'https://…')}${f('logo_url', 'Logo image link (square works best)', 'https://…/logo.png')}
     ${f('klaviyo_url', 'Klaviyo account', 'https://www.klaviyo.com/…')}${f('calendar_url', 'Campaign calendar', 'https://docs.google.com/…')}
     <label class="field"><span>Notes for the team</span><textarea class="input" name="notes" style="min-height:70px">${esc(b.notes || '')}</textarea></label>
@@ -1667,7 +1823,7 @@ function brandModal(id) {
     const row = { name: String(fd.get('name') || '').trim(), notes: String(fd.get('notes') || '').trim() || null };
     if (!row.name) return 'Name is required.';
     row.brand_group = fd.get('brand_group') || 'main';
-    for (const k of ['notion_url', 'figma_url', 'website_url', 'logo_url', 'klaviyo_url', 'calendar_url']) {
+    for (const k of ['notion_url', 'copy_dir_url', 'figma_url', 'website_url', 'logo_url', 'klaviyo_url', 'calendar_url']) {
       const v = String(fd.get(k) || '').trim();
       if (!isUrlOrEmpty(v)) return 'Links must start with https://';
       row[k] = v || null;
@@ -1749,7 +1905,7 @@ function statusMenu(btn, id) {
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async (e) => {
   const pop = document.querySelector('.popover');
-  if (pop && !pop.contains(e.target) && !e.target.closest('[data-act="statusMenu"], [data-act="brandMenu"]')) pop.remove();
+  if (pop && !pop.contains(e.target) && !e.target.closest('[data-act="statusMenu"], [data-act="brandMenu"], [data-act="tagMenu"], [data-act="listMenu"]')) pop.remove();
   const a = e.target.closest('[data-act]');
   if (a) {
     const act = a.dataset.act; const id = a.dataset.id;
@@ -1779,13 +1935,35 @@ document.addEventListener('click', async (e) => {
       else if (act === 'archiveDone') { const ids = visibleTasks().filter(isDone).map((t) => t.id); if (ids.length && confirm(`Archive ${ids.length} done tasks? You can restore them from the Archived tab.`)) await archiveTasks(ids); }
       else if (act === 'clearFilters') { resetFilters(); render(); }
       else if (act === 'qaddCancel') { S.qadd = null; S.qaddDraft = ''; render(); }
+      else if (act === 'listMenu') listMenu(a, id);
+      else if (act === 'selectList') { document.querySelector('.popover')?.remove(); const ids = S.groupIds?.get(id) || []; const all = ids.every((x) => S.sel.has(x)); ids.forEach((x) => (all ? S.sel.delete(x) : S.sel.add(x))); render(); }
+      else if (act === 'sortList') { document.querySelector('.popover')?.remove(); await sortByDate(S.groupIds?.get(id) || []); }
+      else if (act === 'archiveList') { document.querySelector('.popover')?.remove(); await archiveList(id); }
+      else if (act === 'tagMenu') tagMenu(a);
+      else if (act === 'toggleTag') await toggleTag(S.route.task, id);
+      else if (act === 'editTag') labelModal(id);
+      else if (act === 'tagColor') { const box = a.closest('.tag-pop'); box.dataset.color = id; box.querySelectorAll('.swatches button').forEach((b) => b.classList.toggle('on', b === a)); }
+      else if (act === 'deleteTag') {
+        if (!confirm('Delete this tag from every task?')) return;
+        const { error } = await sb.from('labels').delete().eq('id', id);
+        if (error) throw error;
+        closeModal(); await loadLabels(); render();
+      }
+      else if (act === 'pickFiles') { document.getElementById('cfile')?.click(); }
+      else if (act === 'unpickFile') { S.cfiles.splice(Number(id), 1); renderDrawerExtras(); }
+      else if (act === 'editComment') { const c = S.comments.find((x) => x.id === id); S.editComment = id; S.editDraft = c?.body || ''; S.editDropped = new Set(); renderDrawerExtras(); document.getElementById('cedit')?.focus(); }
+      else if (act === 'cancelComment') { S.editComment = null; renderDrawerExtras(); }
+      else if (act === 'saveComment') await saveComment(id);
+      else if (act === 'dropAttachment') { S.editDropped.add(id); renderDrawerExtras(); }
       else if (act === 'pickCover') { document.getElementById('coverFile')?.click(); }
       else if (act === 'removeCover') { await removePreview(id); }
       else if (act === 'toggleActivity') { S.showActivity = !S.showActivity; localStorage.setItem('pm.activity', S.showActivity ? '1' : ''); renderDrawerExtras(); }
       else if (act === 'delComment') {
         if (!confirm('Delete this comment?')) return;
+        const files = (S.comments.find((c) => c.id === id)?.attachments || []).map((f) => f.path);
         const { error } = await sb.from('comments').delete().eq('id', id);
         if (error) throw error;
+        if (files.length) sb.storage.from('attachments').remove(files);
         loadTaskExtras(S.route.task);
       } else if (act === 'toggleActive') {
         const p = person(id);
@@ -1839,6 +2017,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.f === 'q') { S.f.q = el.value; scheduleRender(); return; }
   if (el.id === 'cbody') { S.cdraft = el.value; return; }
+  if (el.id === 'cedit') { S.editDraft = el.value; return; }
   if (el.closest?.('.qadd') && el.name === 'title') { S.qaddDraft = el.value; return; }
   const id = S.route.task; const field = el.dataset.field;
   if (!id || !field) return;
@@ -1919,12 +2098,22 @@ document.addEventListener('submit', async (e) => {
   if (e.target.dataset.qform) { e.preventDefault(); await quickAdd(e.target); return; }
   if (e.target.id !== 'cform') return;
   e.preventDefault();
-  const ta = document.getElementById('cbody'); const body = ta.value.trim(); if (!body) return;
-  const btn = e.target.querySelector('button'); btn.disabled = true;
-  const { error } = await sb.from('comments').insert({ task_id: S.route.task, body, author: S.me.id });
+  const ta = document.getElementById('cbody'); const body = ta.value.trim();
+  if (!body && !S.cfiles.length) return;
+  const btn = e.target.querySelector('button[type=submit]'); if (btn.disabled) return; btn.disabled = true;
+  const taskId = S.route.task; const files = [...S.cfiles]; const done = [];
+  try {
+    if (files.length) { toast('Uploading…'); await uploadAttachments(taskId, files, done); }
+    const { error } = await sb.from('comments').insert({ task_id: taskId, body, author: S.me.id, attachments: done });
+    if (error) throw error;
+  } catch (ex) {
+    if (done.length) sb.storage.from('attachments').remove(done.map((f) => f.path));
+    toast('Comment not sent: ' + errMsg(ex), { error: true });
+    btn.disabled = false; return;
+  }
   btn.disabled = false;
-  if (error) { toast(errMsg(error), { error: true }); return; }
-  ta.value = ''; S.cdraft = ''; loadTaskExtras(S.route.task);
+  if (S.route.task !== taskId) return;
+  ta.value = ''; S.cdraft = ''; S.cfiles = []; renderDrawerExtras(); loadTaskExtras(taskId);
 });
 
 // design preview: choose a file, paste a screenshot, or drop it onto the open task
@@ -1933,15 +2122,36 @@ document.addEventListener('change', (e) => {
 });
 document.addEventListener('paste', (e) => {
   if (!S.route.task) return;
-  const file = [...(e.clipboardData?.files || [])].find((f) => /^image\//.test(f.type));
-  if (file) { e.preventDefault(); setPreview(S.route.task, file); }
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  if (e.target.closest?.('.t-side')) { e.preventDefault(); addCommentFiles(files); return; }
+  const image = files.find((f) => /^image\//.test(f.type));
+  if (image && !e.target.closest?.('input, textarea')) { e.preventDefault(); setPreview(S.route.task, image); }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'cfile') { const files = [...e.target.files]; e.target.value = ''; addCommentFiles(files); }
+});
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'newTag') return;
+  e.preventDefault();
+  const box = e.target.closest('.tag-pop'); const name = e.target.elements.name.value.trim(); if (!name) return;
+  let label = S.labels.find((l) => l.name.toLowerCase() === name.toLowerCase());
+  if (!label) {
+    const { data, error } = await sb.from('labels').insert({ name, color: box.dataset.color }).select().single();
+    if (error) { toast(errMsg(error), { error: true }); return; }
+    label = data; S.labels = [...S.labels, data].sort((a, b) => a.name.localeCompare(b.name));
+  }
+  e.target.elements.name.value = '';
+  const t = getTask(S.route.task);
+  if (t && !(t.label_ids || []).includes(label.id)) await toggleTag(t.id, label.id); else drawTagMenu();
 });
 document.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
 document.addEventListener('drop', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
-  const file = e.dataTransfer.files[0];
-  if (file && S.route.task) setPreview(S.route.task, file);
+  const files = [...e.dataTransfer.files];
+  if (!files.length || !S.route.task) return;
+  if (e.target.closest?.('.t-side')) addCommentFiles(files); else setPreview(S.route.task, files[0]);
 });
 document.addEventListener('keydown', (e) => {
   if (e.target.id === 'cbody' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); document.getElementById('cform').requestSubmit(); }
