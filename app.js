@@ -2171,6 +2171,37 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => { if (!document.hidden) refresh(false); }, 5 * 60000); // safety net next to live updates
 setInterval(() => { if (!document.hidden && !document.activeElement?.dataset?.keep) scheduleRender(); }, 60000); // keep "today"/"overdue" fresh
 
+// ---------------------------------------------------------------- app updates
+// Everyone gets new versions without doing anything: compare the published version numbers with the ones running.
+const RUNNING = {
+  app: new URL(import.meta.url).searchParams.get('v') || '',
+  css: new URL(document.querySelector('link[rel=stylesheet]')?.href || location.href).searchParams.get('v') || '',
+};
+let updateReady = false; let checkedAt = 0;
+const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.cfiles.length || S.editComment || S.route.task || S.qadd
+  || document.getElementById('modal')?.innerHTML || document.activeElement?.matches?.('input, textarea, select'));
+async function checkForUpdate() {
+  if (updateReady || !RUNNING.app || Date.now() - checkedAt < 60000) return;
+  checkedAt = Date.now();
+  try {
+    const page = await (await fetch(`index.html?check=${Date.now()}`, { cache: 'no-store' })).text();
+    const app = page.match(/app\.js\?v=(\d+)/)?.[1]; const css = page.match(/style\.css\?v=(\d+)/)?.[1];
+    if (!app || !css || (app === RUNNING.app && css === RUNNING.css)) return;
+  } catch { return; }   // offline: try again later
+  updateReady = true;
+  const bar = document.createElement('div'); bar.className = 'update-bar'; bar.setAttribute('role', 'status');
+  bar.innerHTML = '<span>Alif PM has been updated.</span><button class="btn small primary">Refresh</button>';
+  bar.querySelector('button').onclick = () => { flushPending(); setTimeout(() => location.reload(), 300); };
+  document.body.appendChild(bar);
+}
+setInterval(checkForUpdate, 3 * 60000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { checkForUpdate(); return; }
+  // updating while nobody is looking is safe only when nothing is half written
+  if (updateReady && !busy()) location.reload();
+});
+window.addEventListener('focus', checkForUpdate);
+
 // ---------------------------------------------------------------- boot
 let booting = false;
 async function boot() {

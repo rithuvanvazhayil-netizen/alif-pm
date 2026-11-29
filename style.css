@@ -679,3 +679,6 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 /* list and column options */
 .list-more { margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 4px 8px; border-radius: 6px; flex: none; }
 .list-more:hover { background: var(--hover); color: var(--text); }
+
+/* new version notice */
+.update-bar { position: fixed; z-index: 60; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 9px 10px 9px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line2); box-shadow: 0 10px 30px var(--shadow); font-size: 13.5px; white-space: nowrap; }
