@@ -1151,8 +1151,9 @@ function renderDrawer() {
         ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
       </div>
 
+      <div class="quick-links top">${qlink(t.copy_doc_url, 'Copy doc')}${t.figma_url ? qlink(t.figma_url, 'Figma design') : qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}</div>
+
       <div class="props">
-        <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
         <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
         <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
         <div class="k">Type</div><div class="v"><select data-field="type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
@@ -1162,9 +1163,9 @@ function renderDrawer() {
         <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
         <div class="k">Copy doc</div><div class="v">${linkField(t, 'copy_doc_url', 'Google Doc', 'Paste a Google Doc link')}</div>
         <div class="k">Figma</div><div class="v">${linkField(t, 'figma_url', 'Figma file', 'Paste a Figma link')}</div>
+        <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
       </div>
 
-      <div class="quick-links">${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}</div>
 
       <div class="section-title">Brief &amp; copy <button class="btn small ghost" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
       ${wasEditing

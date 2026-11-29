@@ -450,3 +450,29 @@ body.selecting .toasts { bottom: 84px; }
   .modal { padding: 20px; }
   .subline { gap: 8px; }
 }
+
+/* ---------- phone: compact toolbar, brand under each task ---------- */
+@media (max-width: 900px) {
+  .toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-left: 14px; padding-right: 14px; }
+  .toolbar::-webkit-scrollbar { display: none; }
+  .toolbar > * { flex: none; }
+  .toolbar .search { order: 0; width: 132px; }
+  .toolbar [data-f="bgroup"] { display: none; }
+  .topbar, .subline { padding-left: 14px; padding-right: 14px; }
+  .subline .sum { font-size: 12px; padding: 2px 8px; }
+  .subline:has(.sum) { flex-wrap: nowrap; overflow-x: auto; gap: 6px; }
+  .subline .sum { white-space: nowrap; }
+  .row .pick, .gsel { display: none; }
+  .row { flex-wrap: wrap; row-gap: 2px; align-items: flex-start; }
+  .row .title { flex: 1 1 calc(100% - 40px); }
+  .row .meta { flex-direction: row; flex-basis: 100%; padding-left: 24px; gap: 10px; align-items: center; justify-content: flex-start; }
+  .row .meta .brand { display: inline-flex; width: auto; max-width: 62%; order: 0; }
+  .row .meta .when { order: 1; margin-left: auto; white-space: nowrap; }
+  .group-head { margin: 0; }
+}
+.quick-links.top { margin: 0 0 20px; }
+.status-btn, .next-row .btn { white-space: nowrap; }
+.next-row { flex-wrap: wrap; }
+.subline:has(.sum) { scrollbar-width: none; }
+.subline:has(.sum)::-webkit-scrollbar { display: none; }
+@media (max-width: 900px) { .cadd { display: none; } .cnum { justify-content: center; } }
