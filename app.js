@@ -17,7 +17,7 @@ const S = {
   view: localStorage.getItem('pm.view') || 'list',
   group: localStorage.getItem('pm.group') || 'date',
   f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: localStorage.getItem('pm.bgroup') || '' },
-  tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
+  dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   dashGroup: localStorage.getItem('pm.dashGroup') || 'main',
   comments: [], activity: [],
   saving: 0, saveError: '',
@@ -102,7 +102,7 @@ function toast(msg, opts = {}) {
   el.textContent = msg;
   if (opts.undo) {
     const b = document.createElement('button');
-    b.textContent = 'Undo'; b.style.cssText = 'margin-left:12px;background:none;border:0;color:#9db4ff;font-weight:600;padding:0';
+    b.textContent = 'Undo'; b.className = 'toast-undo';
     b.onclick = () => { opts.undo(); el.remove(); };
     el.appendChild(b);
   }
@@ -149,6 +149,7 @@ async function loadAll() {
   const m = new Map();
   for (const t of [...open, ...recent]) m.set(t.id, t);
   if (S.olderDoneLoaded) for (const [id, t] of S.tasks) if (!m.has(id) && isDone(t)) m.set(id, t);
+  for (const [id, patch] of S.dirty) { const t = m.get(id); if (t) m.set(id, { ...t, ...patch }); }  // unsaved local edits win
   S.tasks = m;
   S.loaded = true;
 }
@@ -161,12 +162,19 @@ async function loadOlderDone() {
 }
 
 function subscribe() {
-  if (S.channel) sb.removeChannel(S.channel);
-  S.channel = sb.channel('pm')
+  if (S.channel) { const old = S.channel; S.channel = null; sb.removeChannel(old).catch(() => {}); }
+  S.channel = sb.channel('pm-' + Date.now())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, (p) => {
       if (p.eventType === 'DELETE') { S.tasks.delete(p.old.id); S.archived.delete(p.old.id); }
-      else if (p.new.archived) { S.tasks.delete(p.new.id); if (S.archivedLoaded) S.archived.set(p.new.id, p.new); }
-      else { S.archived.delete(p.new.id); S.tasks.set(p.new.id, p.new); }
+      else {
+        // merge: large unchanged columns (like a long brief) can be left out of live updates
+        const prev = getTask(p.new.id) || {};
+        const row = { ...prev };
+        for (const [k, v] of Object.entries(p.new)) if (v !== undefined) row[k] = v;
+        if (S.dirty.has(row.id)) Object.assign(row, S.dirty.get(row.id));
+        if (row.archived) { S.tasks.delete(row.id); if (S.archivedLoaded) S.archived.set(row.id, row); }
+        else { S.archived.delete(row.id); S.tasks.set(row.id, row); }
+      }
       scheduleRender();
       if (S.route.task && (p.new?.id === S.route.task || p.old?.id === S.route.task)) loadTaskExtras(S.route.task);
     })
@@ -213,13 +221,20 @@ async function updateTask(id, patch, opts = {}) {
   const { data, error } = await sb.from('tasks').update(patch).eq('id', id).select().maybeSingle();
   S.saving--;
   if (error || !data) {
-    const cur = home.get(id); if (cur) home.set(id, { ...cur, ...old });
     S.saveError = error ? errMsg(error) : 'This task no longer exists.';
+    if (opts.keepLocal && error) {
+      // keep what the person typed on screen and in memory; retry automatically
+      S.dirty.set(id, { ...(S.dirty.get(id) || {}), ...patch });
+      toast('Not saved yet: ' + S.saveError + ' Your text is kept and will save when the connection is back.', { error: true });
+      setSaved(); return false;
+    }
+    const cur = home.get(id); if (cur) home.set(id, { ...cur, ...old });
     toast('Not saved: ' + S.saveError, { error: true });
     setSaved(); render();
     return false;
   }
   S.saveError = '';
+  if (S.dirty.has(id)) { const d = S.dirty.get(id); for (const k of Object.keys(patch)) delete d[k]; if (!Object.keys(d).length) S.dirty.delete(id); }
   if (data.archived) { S.tasks.delete(id); S.archived.set(id, data); } else { S.archived.delete(id); S.tasks.set(id, data); }
   setSaved();
   if (!opts.noRender) scheduleRender();
@@ -227,7 +242,8 @@ async function updateTask(id, patch, opts = {}) {
 }
 
 async function setStatus(id, status) {
-  const t = S.tasks.get(id); if (!t || t.status === status) return;
+  const t = getTask(id); if (!t || t.status === status) return;
+  if (!typeOf(t.type).needs_design && statusOf(status).design_only) { toast(`${typeOf(t.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`, { error: true }); return; }
   const prev = t.status;
   if (await updateTask(id, { status })) {
     toast(`${cleanTitle(t).slice(0, 48)} → ${statusOf(status).label}`, { undo: () => updateTask(id, { status: prev }) });
@@ -249,7 +265,11 @@ function openTask(id) { go(basePath() + '/t/' + id); }
 function closeTask() { flushPending(); go(basePath()); }
 let lastTask = null;
 function onRoute() {
+  const before = S.route.page + '/' + S.route.id;
   parseRoute();
+  if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.qadd = null; }
+  document.querySelector('.popover')?.remove();
+  document.getElementById('side')?.classList.remove('open'); document.body.classList.remove('side-open');
   if (S.route.task !== lastTask) { S.comments = []; S.activity = []; S.cdraft = ''; if (S.route.task) loadTaskExtras(S.route.task); }
   lastTask = S.route.task;
   render();
@@ -262,7 +282,7 @@ function visibleTasks() {
   const q = f.q.trim().toLowerCase();
   const today0 = dayStart(new Date()); const tom0 = addDays(today0, 1); const after = addDays(today0, 2);
   const week = addDays(today0, 7);
-  const arch = f.status === 'archived';
+  const arch = f.status === 'archived' && r.page !== 'today';
   let list = [...(arch ? S.archived : S.tasks).values()].filter((t) => !brandOf(t.brand_id)?.archived || r.page === 'brand');
   if (r.page === 'brand') list = list.filter((t) => t.brand_id === r.id);
   else if (f.brand) list = list.filter((t) => t.brand_id === f.brand);
@@ -272,8 +292,8 @@ function visibleTasks() {
   if (f.status === 'open' || r.page === 'today') list = list.filter((t) => !isDone(t));
   else if (f.status !== 'all' && !arch) list = list.filter((t) => t.status === f.status);
   if (f.type) list = list.filter((t) => (f.type.startsWith('k:') ? t.category === f.type.slice(2) : t.type === f.type));
-  if (f.who === 'none') list = list.filter((t) => !t.assignees.length);
-  else if (f.who) list = list.filter((t) => t.assignees.includes(f.who));
+  if (f.who === 'none' && r.page !== 'mine') list = list.filter((t) => !t.assignees.length);
+  else if (f.who && r.page !== 'mine') list = list.filter((t) => t.assignees.includes(f.who));
   if (f.when && r.page !== 'today') list = list.filter((t) => {
     const d = sendDate(t);
     if (f.when === 'none') return !d;
@@ -378,7 +398,7 @@ function render() {
   if (!document.querySelector('.shell')) {
     $app.innerHTML = `<div class="shell"><aside class="side" id="side"></aside>
       <section class="main"><div id="offline" class="offline" hidden>You are offline. Changes will not save until you reconnect.</div>
-      <div id="top"></div><div class="content" id="content"></div></section></div><div id="drawer"></div><div id="modal"></div><div id="bulk"></div>`;
+      <div id="top"></div><div class="content" id="content"></div></section></div><div id="drawer"></div><div id="modal"></div><div id="bulk"></div><div class="side-scrim" data-act="menu"></div>`;
   }
   document.getElementById('offline').hidden = !S.offline;
   renderSide();
@@ -529,7 +549,9 @@ function dashboardPage() {
   const today0 = dayStart(new Date()); const week = addDays(today0, 7);
   const late = open.filter(isLate);
   const thisWeek = open.filter((t) => { const d = sendDate(t); return d && d >= today0 && d < week; });
-  const done7 = all.filter((t) => isDone(t) && t.completed_at && new Date(t.completed_at) >= addDays(today0, -6));
+  if (!S.doneStats || Date.now() - S.doneStats.at > 120000) loadDoneStats();
+  const doneRows = (S.doneStats?.rows || []).filter((t) => !g || brandOf(t.brand_id)?.brand_group === g);
+  const done7 = doneRows.filter((t) => new Date(t.completed_at) >= addDays(today0, -6));
   const unassigned = open.filter((t) => !t.assignees.length);
 
   const tile = (label, value, note, href, warn) => `<a class="tile" ${href ? `href="${href}"` : ''}><span class="tile-k">${label}</span><span class="tile-v ${warn && value ? 'late' : ''}">${value}</span><span class="tile-n">${note}</span></a>`;
@@ -565,7 +587,7 @@ function dashboardPage() {
   const weekStart = (d) => { const x = dayStart(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
   const w0 = weekStart(new Date());
   const weeks = [...Array(6)].map((_, i) => { const s = addDays(w0, -7 * (5 - i)); return { s, e: addDays(s, 7), n: 0 }; });
-  for (const t of all) if (isDone(t) && t.completed_at) { const d = new Date(t.completed_at); const w = weeks.find((x) => d >= x.s && d < x.e); if (w) w.n++; }
+  for (const t of doneRows) { const d = new Date(t.completed_at); const w = weeks.find((x) => d >= x.s && d < x.e); if (w) w.n++; }
   const wMax = Math.max(1, ...weeks.map((w) => w.n));
   const columns = `<div class="vbars">${weeks.map((w, i) => `<div class="vbar" title="Week of ${esc(fmtDay(w.s))}: ${w.n} completed">
       <span class="vbar-v">${w.n || ''}</span><span class="vbar-fill" style="height:${(w.n / wMax) * 100}%"></span>
@@ -585,6 +607,19 @@ function dashboardPage() {
       <section class="panel"><h3>Brands</h3><p class="panel-sub">Open tasks per brand · <span class="key-late"></span> overdue part</p>${bars(brandRows, bMax)}</section>
     </div>
   </div>`;
+}
+
+let doneStatsLoading = false;
+async function loadDoneStats() {
+  if (doneStatsLoading) return; doneStatsLoading = true;
+  try {
+    const since = addDays(dayStart(new Date()), -49).toISOString();
+    const done = [...doneKeys()];
+    const rows = await fetchAll(() => sb.from('tasks').select('id,brand_id,completed_at').in('status', done).gte('completed_at', since).order('id'));
+    S.doneStats = { at: Date.now(), rows };
+    if (S.route.page === 'dashboard') render();
+  } catch (e) { toast(errMsg(e), { error: true }); }
+  finally { doneStatsLoading = false; }
 }
 
 // ---- tools (Brands & links page, admin)
@@ -697,24 +732,34 @@ function dropTargetAt(x, y) {
   const el = document.elementFromPoint(x, y);
   return el?.closest('[data-col], [data-drop-status], [data-drop-date]') || null;
 }
+function startGhost(d) {
+  const r = d.card.getBoundingClientRect();
+  d.ghost = d.card.cloneNode(true);
+  d.ghost.className += ' drag-ghost';
+  d.ghost.style.width = r.width + 'px';
+  d.dx = d.x - r.left; d.dy = d.y - r.top;
+  document.body.appendChild(d.ghost);
+  d.card.classList.add('dragging');
+  document.body.classList.add('is-dragging');
+  d.ghost.style.transform = `translate(${d.x - d.dx}px, ${d.y - d.dy}px) rotate(1.5deg)`;
+}
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   const card = e.target.closest('[data-drag]');
   if (!card || e.target.closest('button, a, input, select, textarea')) return;
-  drag = { id: card.dataset.drag, card, x: e.clientX, y: e.clientY, ghost: null, target: null };
+  drag = { id: card.dataset.drag, card, x: e.clientX, y: e.clientY, ghost: null, target: null, touch: e.pointerType === 'touch' };
+  if (drag.touch) {   // phones: hold for a moment to pick a card up, so normal swipes still scroll
+    const d = drag;
+    d.timer = setTimeout(() => { if (drag === d && !d.ghost) { startGhost(d); navigator.vibrate?.(15); } }, 380);
+  }
 });
+document.addEventListener('touchmove', (e) => { if (drag?.ghost) e.preventDefault(); }, { passive: false });
 document.addEventListener('pointermove', (e) => {
   if (!drag) return;
   if (!drag.ghost) {
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
-    const r = drag.card.getBoundingClientRect();
-    drag.ghost = drag.card.cloneNode(true);
-    drag.ghost.className += ' drag-ghost';
-    drag.ghost.style.width = r.width + 'px';
-    drag.dx = drag.x - r.left; drag.dy = drag.y - r.top;
-    document.body.appendChild(drag.ghost);
-    drag.card.classList.add('dragging');
-    document.body.classList.add('is-dragging');
+    if (drag.touch) { clearTimeout(drag.timer); drag = null; return; }   // a swipe before the hold: let the page scroll
+    startGhost(drag);
   }
   drag.ghost.style.transform = `translate(${e.clientX - drag.dx}px, ${e.clientY - drag.dy}px) rotate(1.5deg)`;
   const t = dropTargetAt(e.clientX, e.clientY);
@@ -722,7 +767,7 @@ document.addEventListener('pointermove', (e) => {
 });
 function endDrag(e, cancel) {
   if (!drag) return;
-  const d = drag; drag = null;
+  const d = drag; drag = null; clearTimeout(d.timer);
   if (!d.ghost) return;               // it was a click, not a drag
   d.ghost.remove(); d.card.classList.remove('dragging'); document.body.classList.remove('is-dragging');
   d.target?.classList.remove('drop');
@@ -742,10 +787,15 @@ document.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagati
 const getTask = (id) => S.tasks.get(id) || S.archived.get(id);
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
+let archivedLoading = null;
 async function loadArchived() {
+  if (archivedLoading) return archivedLoading;
+  archivedLoading = (async () => {
   const rows = await fetchAll(() => sb.from('tasks').select('*').eq('archived', true).order('id'));
   S.archived = new Map(rows.map((t) => [t.id, t]));
   S.archivedLoaded = true;
+  })();
+  try { await archivedLoading; } finally { archivedLoading = null; }
 }
 
 async function bulkPatch(ids, patch) {
@@ -817,7 +867,7 @@ function bulkBar() {
   const archivedView = S.f.status === 'archived';
   el.innerHTML = `<div class="bulk"><b>${ids.length} selected</b>
     ${archivedView ? `<button class="btn small" data-act="bulkRestore">Restore</button>` : `
-    <select class="ghost-select" data-bulk="status"><option value="">Move to…</option>${S.statuses.map((s) => `<option value="${s.key}">${esc(s.label)}</option>`).join('')}</select>
+    <select class="ghost-select" data-bulk="status"><option value="">Move to…</option>${S.statuses.map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select>
     <select class="ghost-select" data-bulk="assign"><option value="">Assign…</option>${S.profiles.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}<option value="none">Nobody</option></select>
     <button class="btn small" data-act="bulkArchive">Archive</button>`}
     ${isAdmin() ? `<button class="btn small ghost danger" data-act="bulkDelete">Delete</button>` : ''}
@@ -829,8 +879,8 @@ function qaddRow(ctx, label = 'Add task') {
   if (S.qadd !== ctx) return `<button class="add-row" data-qadd="${esc(ctx)}">+ ${label}</button>`;
   const needBrand = S.route.page !== 'brand' && !S.f.brand;
   const last = localStorage.getItem('pm.lastBrand') || '';
-  return `<form class="qadd" data-qform="${esc(ctx)}"><input name="title" placeholder="Task name, then press Enter" autocomplete="off" data-keep="qadd">
-    ${needBrand ? `<select name="brand_id" class="ghost-select set">${S.brands.filter((b) => !b.archived && (!S.f.bgroup || b.brand_group === S.f.bgroup)).map((b) => `<option value="${b.id}" ${b.id === last ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : ''}
+  return `<form class="qadd" data-qform="${esc(ctx)}"><input name="title" placeholder="Task name, then press Enter" autocomplete="off" data-keep="qadd" value="${esc(S.qaddDraft || '')}">
+    ${needBrand ? `<select name="brand_id" class="ghost-select set" data-qbrand="1">${S.brands.filter((b) => !b.archived && (!S.f.bgroup || b.brand_group === S.f.bgroup)).map((b) => `<option value="${b.id}" ${b.id === last ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : ''}
     <button class="btn small primary" type="submit">Add</button><button class="btn small ghost" type="button" data-act="qaddCancel">Cancel</button></form>`;
 }
 async function quickAdd(form) {
@@ -857,6 +907,7 @@ async function quickAdd(form) {
   if (error) { toast(errMsg(error), { error: true }); return; }
   S.tasks.set(data.id, data);
   render();
+  S.qaddDraft = '';
   const again = document.querySelector(`[data-qform="${CSS.escape(ctx)}"] input[name=title]`); if (again) { again.value = ''; again.focus(); }
   toast(`Added to ${brandOf(brand_id)?.name || 'brand'}`);
 }
@@ -881,7 +932,7 @@ function calendarView(list) {
       </div>`; }).join('')}</div>`;
 }
 async function moveToDate(id, date) {
-  const t = S.tasks.get(id); if (!t) return;
+  const t = getTask(id); if (!t) return;
   let patch;
   if (t.send_at && t.send_time_set) { const o = new Date(t.send_at); patch = { send_at: new Date(`${date}T${pad(o.getHours())}:${pad(o.getMinutes())}`).toISOString(), send_time_set: true }; }
   else patch = fromInputs(date, '');
@@ -891,7 +942,7 @@ async function moveToDate(id, date) {
 
 function renderSide() {
   const r = S.route; const uid = S.me.id;
-  const open = [...S.tasks.values()].filter((t) => !isDone(t));
+  const open = [...S.tasks.values()].filter((t) => !isDone(t) && !brandOf(t.brand_id)?.archived);
   const count = (fn) => open.filter(fn).length || '';
   const soon = addDays(dayStart(new Date()), 2);
   const nav = (hash, label, n, on, icon = '') => `<div class="nav-row ${on ? 'on' : ''}"><a class="nav-item" href="${hash}">${icon}<span class="name">${label}</span><span class="count">${n}</span></a></div>`;
@@ -952,9 +1003,9 @@ function filterBar(showBrand) {
 function renderMain() {
   const r = S.route; const top = document.getElementById('top'); const content = document.getElementById('content');
   const menu = `<button class="btn small menu-btn" data-act="menu">☰</button>`;
-  if (r.page === 'team') { top.innerHTML = `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span><button class="btn primary" data-act="newPerson">Add person</button></div>`; content.innerHTML = teamPage(); return; }
+  if (r.page === 'team') { top.innerHTML = `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`; content.innerHTML = teamPage(); return; }
   if (r.page === 'brands') {
-    top.innerHTML = `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span><button class="btn primary" data-act="newBrand">Add brand</button></div>`;
+    top.innerHTML = `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newBrand">Add brand</button>' : ''}</div>`;
     content.innerHTML = brandsPage(); return;
   }
   if (r.page === 'dashboard') {
@@ -1040,7 +1091,7 @@ function boardView(list) {
     .filter((s) => S.f.status === 'all' || S.f.status === s.key || (S.f.status === 'open' && !s.is_done) || (doneSet.has(S.f.status) && s.is_done));
   return `<div class="board">${cols.map((s) => {
     const items = list.filter((t) => t.status === s.key);
-    return `<div class="col" data-col="${s.key}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span></div>
+    return `<div class="col" data-col="${esc(s.key)}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span></div>
       <div class="col-body">${items.map((t) => `<div class="card" data-open="${t.id}" data-drag="${t.id}">
         <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
         ${kind(t)}
@@ -1094,7 +1145,7 @@ function renderDrawer() {
 
       <div class="next-row">
         <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}</button>
-        ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${next}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
+        ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
       </div>
 
       <div class="props">
@@ -1125,7 +1176,12 @@ function renderDrawer() {
   setSaved();
 }
 
+const fetching = new Set();
 async function fetchSingle(id) {
+  if (fetching.has(id)) return; fetching.add(id);
+  try { await fetchSingleNow(id); } finally { fetching.delete(id); }
+}
+async function fetchSingleNow(id) {
   const { data } = await sb.from('tasks').select('*').eq('id', id).maybeSingle();
   if (data) { (data.archived ? S.archived : S.tasks).set(id, data); render(); }
   else if (S.route.task === id) { toast('That task was deleted or archived.', { error: true }); closeTask(); }
@@ -1142,12 +1198,15 @@ function renderDrawerExtras() {
     if (a.kind === 'send_at') what = a.detail.to ? `set the send date to ${new Date(a.detail.to).toLocaleString()}` : 'removed the send date';
     return `<div class="act">${esc(a.actor ? pname(a.actor) : 'Imported')} ${esc(what)} · ${esc(ago(a.created_at))}</div>`;
   };
+  const ae = document.activeElement; const typing = ae && ae.id === 'cbody'; const caret = typing ? [ae.selectionStart, ae.selectionEnd] : null;
   box.innerHTML = `<div class="section-title">Comments</div>
     ${S.comments.map((c) => `<div class="comment"><span class="av">${esc(initials(pname(c.author)))}</span><div style="flex:1;min-width:0">
       <div class="by"><b>${esc(pname(c.author))}</b><span>${esc(ago(c.created_at))}</span>
       ${c.author === S.me.id || isAdmin() ? `<button data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div><div class="body">${linkify(c.body)}</div></div></div>`).join('')}
     <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment…" required>${esc(draft)}</textarea><button class="btn primary" type="submit">Send</button></form>
-    <details class="history"><summary>History</summary>${S.activity.map(actLine).join('') || '<div class="act">Nothing yet.</div>'}</details>`;
+    <details class="history" ${S.histOpen ? 'open' : ''}><summary>History</summary>${S.activity.map(actLine).join('') || '<div class="act">Nothing yet.</div>'}</details>`;
+  box.querySelector('details.history').addEventListener('toggle', (ev) => { S.histOpen = ev.target.open; });
+  if (typing) { const c = document.getElementById('cbody'); c.focus(); try { c.setSelectionRange(...caret); } catch {} }
 }
 function linkify(text) {
   return esc(text).replace(/https?:\/\/[^\s<>()"']+/g, (u) => { const s = safeUrl(u.replace(/&amp;/g, '&')); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener">${u}</a>` : u; });
@@ -1156,7 +1215,7 @@ function autoGrow(el) { if (!el) return; el.style.height = 'auto'; el.style.heig
 function setSaved() {
   const el = document.getElementById('saved'); if (!el) return;
   el.className = 'saved' + (S.saveError ? ' err' : '');
-  el.textContent = S.saving ? 'Saving…' : S.saveError ? 'Not saved' : 'All changes saved';
+  el.textContent = S.saving ? 'Saving…' : S.dirty.size ? 'Not saved yet, retrying…' : S.saveError ? 'Not saved' : 'All changes saved';
 }
 
 // debounced text saves
@@ -1169,23 +1228,23 @@ function queueSave(id, field, value, delay = 700) {
 function flushPending() {
   for (const [key, p] of pending) { clearTimeout(p.timer); pending.delete(key); saveField(p.id, p.field, p.value); }
 }
-window.addEventListener('beforeunload', (e) => { if (pending.size || S.saving) { flushPending(); e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (pending.size || S.saving || S.dirty.size) { flushPending(); e.preventDefault(); e.returnValue = ''; } });
 
 function saveField(id, field, value) {
-  const t = S.tasks.get(id); if (!t) return;
+  const t = getTask(id); if (!t) return;
   if (field === 'title') {
     const v = value.trim();
     if (!v) { toast('A task needs a title.', { error: true }); render(); return; }
-    if (v !== t.title) updateTask(id, { title: v }, { noRender: true });
+    if (v !== t.title) updateTask(id, { title: v }, { noRender: true, keepLocal: true });
     return;
   }
   if (field === 'copy_doc_url' || field === 'figma_url') {
     const v = value.trim();
     if (!isUrlOrEmpty(v)) { S.saveError = 'Links must start with https://'; setSaved(); toast('Links must start with https://', { error: true }); return; }
-    if ((t[field] || '') !== v) updateTask(id, { [field]: v || null }, { noRender: true });
+    if ((t[field] || '') !== v) updateTask(id, { [field]: v || null }, { noRender: true, keepLocal: true });
     return;
   }
-  if (field === 'description' && value !== t.description) updateTask(id, { description: value }, { noRender: true });
+  if (field === 'description' && value !== t.description) updateTask(id, { description: value }, { noRender: true, keepLocal: true });
 }
 
 // ---------------------------------------------------------------- admin pages
@@ -1225,6 +1284,7 @@ function modal(html, onSubmit) {
   el.innerHTML = `<div class="modal-bg" data-act="closeModal"><form class="modal" id="mform" novalidate>${html}<div class="form-error" id="merr"></div>
     <div class="modal-actions"><button type="button" class="btn" data-act="closeModal">Cancel</button><button class="btn primary" type="submit">Save</button></div></form></div>`;
   const form = document.getElementById('mform');
+  el.querySelector('.modal-bg').addEventListener('mousedown', (ev) => { S.downOnBackdrop = ev.target === ev.currentTarget; });
   form.querySelector('input,select,textarea')?.focus();
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -1243,8 +1303,9 @@ function newTaskModal() {
       ${S.brands.filter((b) => !b.archived).map((b) => `<option value="${b.id}" ${b.id === brandId ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
     <label class="field"><span>Title</span><input class="input" name="title" required placeholder="e.g. DESIGN | Black Friday early access"></label>
     <div class="grid2">
-      <label class="field"><span>Type</span><select class="input" name="type">${S.types.map((t) => `<option value="${t.key}">${esc(t.label)}</option>`).join('')}</select></label>
-      <label class="field"><span>Status</span><select class="input" name="status">${S.statuses.filter((s) => !s.is_done).map((s) => `<option value="${s.key}">${esc(s.label)}</option>`).join('')}</select></label>
+      <label class="field"><span>Kind</span><select class="input" name="category"><option value="campaign">Campaign</option><option value="flow">Flow</option><option value="">Not an email</option></select></label>
+      <label class="field"><span>Type</span><select class="input" name="type">${S.types.map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('')}</select></label>
+      <label class="field"><span>Status</span><select class="input" name="status">${S.statuses.filter((s) => !s.is_done).map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select></label>
       <label class="field"><span>Send date</span><input class="input" type="date" name="date"></label>
       <label class="field"><span>Send time (optional)</span><input class="input" type="time" name="time"></label>
     </div>
@@ -1254,7 +1315,8 @@ function newTaskModal() {
     if (!fd.get('brand_id')) return 'Choose a brand.';
     if (!title) return 'Give the task a title.';
     const when = fromInputs(fd.get('date'), fd.get('time'));
-    const row = { brand_id: fd.get('brand_id'), title, type: fd.get('type'), status: fd.get('status'), ...when, assignees: fd.get('assignee') ? [fd.get('assignee')] : [] };
+    const row = { brand_id: fd.get('brand_id'), title, type: fd.get('type'), status: fd.get('status'), ...when, assignees: fd.get('assignee') ? [fd.get('assignee')] : [],
+      category: fd.get('category') || null };
     if (!typeOf(row.type).needs_design && statusOf(row.status).design_only) row.status = 'upload_to_klaviyo';
     const { data, error } = await sb.from('tasks').insert(row).select().single();
     if (error) throw error;
@@ -1344,11 +1406,11 @@ async function reloadProfiles() {
 // status popover
 function statusMenu(btn, id) {
   document.querySelector('.popover')?.remove();
-  const t = S.tasks.get(id); if (!t) return;
+  const t = getTask(id); if (!t) return;
   const next = nextStatus(t);
   const box = document.createElement('div');
   box.className = 'popover';
-  box.innerHTML = flowFor(t).map((s) => `<button data-act="setStatus" data-id="${id}" data-status="${s.key}" class="${s.key === t.status ? 'cur' : ''}">
+  box.innerHTML = flowFor(t).map((s) => `<button data-act="setStatus" data-id="${id}" data-status="${esc(s.key)}" class="${s.key === t.status ? 'cur' : ''}">
     <span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)}${s.key === next ? '<span class="hint">next</span>' : s.key === t.status ? '<span class="hint">now</span>' : ''}</button>`).join('');
   document.body.appendChild(box);
   const r = btn.getBoundingClientRect();
@@ -1363,7 +1425,7 @@ document.addEventListener('click', async (e) => {
   const a = e.target.closest('[data-act]');
   if (a) {
     const act = a.dataset.act; const id = a.dataset.id;
-    if (act === 'closeModal' && e.target !== a && a.classList.contains('modal-bg')) return; // clicks inside the modal
+    if (act === 'closeModal' && a.classList.contains('modal-bg') && (e.target !== a || S.downOnBackdrop === false)) return; // clicks inside the modal
     e.preventDefault(); e.stopPropagation();
     try {
       if (act === 'statusMenu') statusMenu(a, id);
@@ -1375,7 +1437,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'closeTask') closeTask();
       else if (act === 'profile') profileModal();
       else if (act === 'signout') { flushPending(); await sb.auth.signOut(); }
-      else if (act === 'menu') document.getElementById('side').classList.toggle('open');
+      else if (act === 'menu') { const open = document.getElementById('side').classList.toggle('open'); document.body.classList.toggle('side-open', open); }
       else if (act === 'older') { a.disabled = true; await loadOlderDone(); render(); }
       else if (act === 'copyLink') { await navigator.clipboard.writeText(location.href); toast('Link copied'); }
       else if (act === 'archiveTask') { closeTask(); await archiveTasks([id]); }
@@ -1387,7 +1449,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'bulkDelete') { await deleteTasks([...S.sel]); }
       else if (act === 'bulkClear') { S.sel.clear(); render(); }
       else if (act === 'archiveDone') { const ids = visibleTasks().filter(isDone).map((t) => t.id); if (ids.length && confirm(`Archive ${ids.length} done tasks? You can restore them from the Archived tab.`)) await archiveTasks(ids); }
-      else if (act === 'qaddCancel') { S.qadd = null; render(); }
+      else if (act === 'qaddCancel') { S.qadd = null; S.qaddDraft = ''; render(); }
       else if (act === 'delComment') {
         if (!confirm('Delete this comment?')) return;
         const { error } = await sb.from('comments').delete().eq('id', id);
@@ -1421,7 +1483,7 @@ document.addEventListener('click', async (e) => {
   const gs = e.target.closest('[data-gsel]');
   if (gs) { const ids = S.groupIds?.get(gs.dataset.gsel) || []; const all = ids.every((id) => S.sel.has(id)); ids.forEach((id) => (all ? S.sel.delete(id) : S.sel.add(id))); render(); return; }
   const qa = e.target.closest('[data-qadd]');
-  if (qa) { S.qadd = qa.dataset.qadd; render(); document.querySelector('.qadd input[name=title]')?.focus(); return; }
+  if (qa) { if (S.qadd !== qa.dataset.qadd) S.qaddDraft = ''; S.qadd = qa.dataset.qadd; render(); document.querySelector('.qadd input[name=title]')?.focus(); return; }
   const cl = e.target.closest('[data-cal]');
   if (cl) { const n = +cl.dataset.cal; const m = S.cal || new Date(); S.cal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); return; }
   const dg = e.target.closest('[data-dash]');
@@ -1441,6 +1503,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.f === 'q') { S.f.q = el.value; scheduleRender(); return; }
   if (el.id === 'cbody') { S.cdraft = el.value; return; }
+  if (el.closest?.('.qadd') && el.name === 'title') { S.qaddDraft = el.value; return; }
   const id = S.route.task; const field = el.dataset.field;
   if (!id || !field) return;
   if (field === 'title') { autoGrow(el); queueSave(id, 'title', el.value, 900); }
@@ -1451,10 +1514,11 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.f && el.dataset.f !== 'q') {
-    S.f[el.dataset.f] = el.value;
+    S.f[el.dataset.f] = el.value; S.sel.clear();
     if (el.dataset.f === 'bgroup') { localStorage.setItem('pm.bgroup', el.value); if (S.f.brand && brandOf(S.f.brand)?.brand_group !== el.value) S.f.brand = ''; }
     render(); return;
   }
+  if (el.dataset.qbrand) { localStorage.setItem('pm.lastBrand', el.value); return; }
   if (el.dataset.bulk) {
     const v = el.value; const ids = [...S.sel]; el.value = '';
     if (v && el.dataset.bulk === 'status') await bulkStatus(ids, v);
@@ -1467,7 +1531,7 @@ document.addEventListener('change', async (e) => {
     await reloadProfiles().catch(() => {}); render(); return;
   }
   const id = S.route.task; if (!id) return;
-  const t = S.tasks.get(id); if (!t) return;
+  const t = getTask(id); if (!t) return;
   if (el.dataset.assign) {
     const set = new Set(t.assignees);
     el.checked ? set.add(el.dataset.assign) : set.delete(el.dataset.assign);
@@ -1477,7 +1541,7 @@ document.addEventListener('change', async (e) => {
   if (field === 'brand_id') await updateTask(id, { brand_id: el.value });
   if (field === 'priority') await updateTask(id, { priority: el.value || null });
   if (field === 'category') await updateTask(id, { category: el.value || null });
-  if (field === 'due_date') await updateTask(id, { due_at: el.value ? `${el.value}T12:00:00Z` : null });
+  if (field === 'due_date') { clearTimeout(S.dateTimer); S.dateTimer = setTimeout(() => { if (el.value && el.value.slice(0, 4) < '2000') return; updateTask(id, { due_at: el.value ? `${el.value}T12:00:00Z` : null }); }, 700); }
   if (field === 'type') {
     const patch = { type: el.value };
     if (!typeOf(el.value).needs_design && statusOf(t.status).design_only) patch.status = 'upload_to_klaviyo';
@@ -1485,8 +1549,12 @@ document.addEventListener('change', async (e) => {
     if (patch.status) toast('No design needed, so it moved to Upload to Klaviyo');
   }
   if (field === 'send_date' || field === 'send_time') {
-    const d = document.querySelector('[data-field="send_date"]').value; const tm = document.querySelector('[data-field="send_time"]').value;
-    await updateTask(id, fromInputs(d, tm));
+    clearTimeout(S.dateTimer);
+    S.dateTimer = setTimeout(() => {
+      const d = document.querySelector('[data-field="send_date"]')?.value; const tm = document.querySelector('[data-field="send_time"]')?.value || '';
+      if (d === undefined || (d && d.slice(0, 4) < '2000')) return;   // half-typed year
+      updateTask(id, fromInputs(d, tm));
+    }, 700);
   }
 });
 
@@ -1501,6 +1569,7 @@ document.addEventListener('focusout', (e) => {
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
   if (e.key === 'Escape') {
+    if (e.target.matches?.('#cbody, .drawer textarea, .drawer input')) { e.target.blur(); return; }
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
     else if (S.qadd) { S.qadd = null; render(); }
     else if (document.getElementById('modal')?.innerHTML) closeModal();
@@ -1522,7 +1591,11 @@ document.addEventListener('submit', async (e) => {
   ta.value = ''; S.cdraft = ''; loadTaskExtras(S.route.task);
 });
 
-window.addEventListener('online', () => { S.offline = false; refresh(true); });
+async function retryDirty() {
+  for (const [id, patch] of [...S.dirty]) await updateTask(id, patch, { noRender: true, keepLocal: true });
+}
+setInterval(() => { if (S.dirty.size && navigator.onLine) retryDirty(); }, 15000);
+window.addEventListener('online', () => { S.offline = false; retryDirty().then(() => refresh(true)); });
 window.addEventListener('offline', () => { S.offline = true; render(); });
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
