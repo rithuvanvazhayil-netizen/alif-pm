@@ -355,10 +355,8 @@ function renderAuth(mode = 'in', msg = '') {
     <label class="field"><span>Password</span><input class="input" name="password" type="password" required minlength="8" autocomplete="${up ? 'new-password' : 'current-password'}"></label>
     <div class="form-error" id="authErr">${esc(msg)}</div>
     <button class="btn primary" type="submit">${up ? 'Create account' : 'Sign in'}</button>
-    <div class="auth-switch">${up ? 'Have an account?' : 'New here?'} <button type="button" id="authSwitch">${up ? 'Sign in' : 'Create an account'}</button>
-    ${up ? '' : '<div style="margin-top:8px">Forgot your password? Ask an admin to reset it.</div>'}</div>
+    <div class="auth-switch">No login yet, or forgot your password? Ask your admin.</div>
   </form></div>`;
-  document.getElementById('authSwitch').onclick = () => renderAuth(up ? 'in' : 'up');
   document.getElementById('authForm').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target); const btn = e.target.querySelector('button[type=submit]');
@@ -707,7 +705,7 @@ async function deleteBrand(id) {
 // ---- invite text
 function inviteText(p) {
   const url = location.origin + location.pathname;
-  return `Hi ${p.name.split(' ')[0]}, we now manage all brand tasks in Alif PM.\n\n1. Open ${url}\n2. Click "Create an account" and use this email: ${p.email}\n3. Pick a password, then click the confirmation link Supabase emails you.\n\nYou will land straight on "My tasks". Bookmark the page.`;
+  return `Hi ${p.name.split(' ')[0]}, we now manage all brand tasks in Alif PM.\n\n1. Open ${url}\n2. Sign in with ${p.email} and the temporary password I send you separately.\n3. Click your name (bottom left) and set your own password.\n4. Add it as an app. Computer (Chrome): menu > Cast, save and share > Install page as app. iPhone: Share > Add to Home Screen. Android: menu > Add to Home screen.\n\nYou will land on "My tasks". Move a task's status as soon as your part is done.`;
 }
 
 // ---- quick finder (Cmd/Ctrl + K)
@@ -1403,11 +1401,11 @@ function saveField(id, field, value) {
 function teamPage() {
   if (!isAdmin()) return '<div class="empty">Admins only.</div>';
   const rows = [...S.profiles].sort((a, b) => (a.active === b.active ? a.name.localeCompare(b.name) : a.active ? 1 : -1));
-  return `<div class="how"><b>How inviting works</b><ol>
+  return `<div class="how"><b>How to give someone a login</b><ol>
       <li>Click <b>Add person</b> with their name and email (your 3 designers are already added).</li>
-      <li>Click <b>Copy invite</b> next to them and send it on Slack or WhatsApp.</li>
-      <li>They open the link, click <b>Create an account</b> with that same email, and confirm the email Supabase sends.</li>
-      <li>They are in, and land on <b>My tasks</b>. Anyone who signs up with an email you did not add waits here for <b>Approve</b>.</li></ol></div>
+      <li>Open <a href="https://supabase.com/dashboard/project/iixbjrerqunuubtqvqod/auth/users" target="_blank" rel="noopener"><u>Supabase users</u></a>, press <b>Add user</b>, then <b>Create new user</b>. Use the same email, set a temporary password and keep <b>Auto Confirm User</b> ticked.</li>
+      <li>Press <b>Copy invite</b> next to them, send it, and send the password in a separate message.</li>
+      <li>They sign in, land on <b>My tasks</b> and change the password by clicking their name.</li></ol></div>
   <table class="table"><tr><th>Name</th><th>Email</th><th>Role</th><th>Access</th><th></th></tr>
   ${rows.map((p) => `<tr><td>${esc(p.name)}${p.id === S.me.id ? ' <span class="badge">you</span>' : ''}</td><td>${esc(p.email)}</td>
     <td><select class="input" data-role="${p.id}" style="width:auto">${['member', 'admin'].map((r) => `<option ${p.role === r ? 'selected' : ''} value="${r}">${r === 'admin' ? 'Admin' : 'Team member'}</option>`).join('')}</select></td>
