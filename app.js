@@ -332,7 +332,7 @@ function renderAuth(mode = 'in', msg = '') {
     const email = String(fd.get('email')).trim().toLowerCase(); const password = String(fd.get('password'));
     try {
       if (up) {
-        const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name: String(fd.get('name')).trim() } } });
+        const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name: String(fd.get('name')).trim() }, emailRedirectTo: location.origin + location.pathname } });
         if (error) throw error;
         if (!data.session) { renderAuth('in', 'Account created. Check your email to confirm it, then sign in.'); return; }
       } else {
