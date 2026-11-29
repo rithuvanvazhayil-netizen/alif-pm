@@ -16,7 +16,8 @@ const S = {
   route: { page: 'today', id: null, task: null },
   view: localStorage.getItem('pm.view') || 'list',
   group: localStorage.getItem('pm.group') || 'date',
-  f: { q: '', status: 'open', type: '', who: '', when: '', brand: '' },
+  f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: localStorage.getItem('pm.bgroup') || '' },
+  tools: [],
   comments: [], activity: [],
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
@@ -135,6 +136,7 @@ async function loadAll() {
   ]);
   for (const r of [st, ty, pr, br]) if (r.error) throw r.error;
   S.statuses = st.data; S.types = ty.data; S.profiles = pr.data; S.brands = br.data;
+  await loadTools();
   const done = S.statuses.filter((s) => s.is_done).map((s) => s.key);
   const open = await fetchAll(() => {
     let q = sb.from('tasks').select('*').eq('archived', false).order('id');
@@ -171,6 +173,7 @@ function subscribe() {
       const tid = p.new?.task_id || p.old?.task_id;
       if (S.route.task && (!tid || tid === S.route.task)) loadTaskExtras(S.route.task);
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tools' }, async () => { await loadTools(); scheduleRender(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'brands' }, async () => {
       const { data } = await sb.from('brands').select('*').order('position').order('name');
       if (data) { S.brands = data; scheduleRender(); }
@@ -232,9 +235,10 @@ async function setStatus(id, status) {
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, '');
   const [path, task] = raw.split('/t/');
-  const [page, id] = (path || 'today').split('/');
-  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands'];
-  S.route = { page: pages.includes(page) ? page : 'today', id: id || null, task: task || null };
+  const home = isAdmin() ? 'today' : 'mine';   // designers land on their own tasks
+  const [page, id] = (path || home).split('/');
+  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard'];
+  S.route = { page: pages.includes(page) ? page : home, id: id || null, task: task || null };
 }
 const basePath = () => '#/' + S.route.page + (S.route.id ? '/' + S.route.id : '');
 function go(hash) { if (location.hash === hash) onRoute(); else location.hash = hash; }
@@ -258,6 +262,7 @@ function visibleTasks() {
   let list = [...S.tasks.values()].filter((t) => !brandOf(t.brand_id)?.archived || r.page === 'brand');
   if (r.page === 'brand') list = list.filter((t) => t.brand_id === r.id);
   else if (f.brand) list = list.filter((t) => t.brand_id === f.brand);
+  else if (f.bgroup) list = list.filter((t) => brandOf(t.brand_id)?.brand_group === f.bgroup);
   if (r.page === 'mine') list = list.filter((t) => t.assignees.includes(uid));
   if (r.page === 'today') list = list.filter((t) => { const d = sendDate(t); return !isDone(t) && d && d < after; });
   if (f.status === 'open') list = list.filter((t) => !isDone(t));
@@ -481,37 +486,239 @@ const avatars = (ids) => `<span class="avatars">${ids.slice(0, 2).map((id) => `<
 const flag = (p) => p === 'urgent' ? '<span class="flag" title="Urgent">!!</span>' : p === 'high' ? '<span class="flag high" title="High priority">!</span>' : '';
 const kind = (t) => t.type === 'plain_text' ? '<span class="kind">Plain text</span>' : t.type === 'sms' ? '<span class="kind">SMS</span>' : '';
 
+// ---- brand logo (image with a letter tile behind it, so a broken image never shows)
+const GROUPS = [['main', 'Main brands'], ['ltv', 'LTV Lab brands'], ['other', 'Other']];
+function brandLogo(b, size = 18) {
+  if (!b) return '';
+  const u = safeUrl(b.logo_url);
+  return `<span class="logo-tile" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.5)}px">${esc((b.name || '?').replace(/^the\s+/i, '')[0].toUpperCase())}${u ? `<img src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
+}
+
+// ---- theme
+function applyTheme() {
+  const pref = localStorage.getItem('pm.theme') || 'system';
+  const dark = pref === 'dark' || (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+applyTheme();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+function toggleTheme() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  localStorage.setItem('pm.theme', dark ? 'light' : 'dark');
+  applyTheme(); render();
+}
+const ICON_MOON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 9.5A5.5 5.5 0 0 1 6.5 2.5a5.5 5.5 0 1 0 7 7Z"/></svg>';
+const ICON_SUN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1"/></svg>';
+const ICON_GRID = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>';
+
+// ---- dashboard
+function dashboardPage() {
+  const g = S.f.bgroup;
+  const inGroup = (t) => !g || brandOf(t.brand_id)?.brand_group === g;
+  const all = [...S.tasks.values()].filter((t) => inGroup(t) && !brandOf(t.brand_id)?.archived);
+  const open = all.filter((t) => !isDone(t));
+  const today0 = dayStart(new Date()); const week = addDays(today0, 7);
+  const late = open.filter(isLate);
+  const thisWeek = open.filter((t) => { const d = sendDate(t); return d && d >= today0 && d < week; });
+  const done7 = all.filter((t) => isDone(t) && t.completed_at && new Date(t.completed_at) >= addDays(today0, -6));
+  const unassigned = open.filter((t) => !t.assignees.length);
+
+  const tile = (label, value, note, href, warn) => `<a class="tile" ${href ? `href="${href}"` : ''}><span class="tile-k">${label}</span><span class="tile-v ${warn && value ? 'late' : ''}">${value}</span><span class="tile-n">${note}</span></a>`;
+  const bars = (rows, max, opts = {}) => rows.length ? `<div class="hbars">${rows.map((r) => `
+    <a class="hbar" ${r.href ? `href="${r.href}"` : ''} title="${esc(r.label)}: ${r.value}${r.late ? `, ${r.late} overdue` : ''}">
+      <span class="hbar-l">${r.icon || ''}<span class="hbar-name">${esc(r.label)}</span></span>
+      <span class="hbar-track"><span class="hbar-fill" style="width:${max ? Math.max(2, (r.value / max) * 100) : 0}%;${r.color ? `background:${esc(r.color)}` : ''}"></span>${r.late ? `<span class="hbar-late" style="width:${(r.late / max) * 100}%"></span>` : ''}</span>
+      <span class="hbar-v">${r.value}${r.late ? ` <span class="late">· ${r.late} late</span>` : ''}</span>
+    </a>`).join('')}</div>` : '<div class="muted-note">Nothing here.</div>';
+
+  // pipeline by status
+  const flow = [...S.statuses].sort((a, b) => a.position - b.position).filter((s) => !s.is_done);
+  const statusRows = flow.map((s) => ({ label: s.label, value: open.filter((t) => t.status === s.key).length, color: s.color, icon: `<span class="dot" style="--c:${esc(s.color)}"></span>` }));
+  const sMax = Math.max(1, ...statusRows.map((r) => r.value));
+
+  // workload by person
+  const people = S.profiles.filter((p) => p.active);
+  const personRows = people.map((p) => {
+    const mine = open.filter((t) => t.assignees.includes(p.id));
+    return { label: p.name, value: mine.length, late: mine.filter(isLate).length, icon: `<span class="av">${esc(initials(p.name))}</span>` };
+  }).filter((r) => r.value).sort((a, b) => b.value - a.value);
+  if (unassigned.length) personRows.push({ label: 'Unassigned', value: unassigned.length, late: unassigned.filter(isLate).length, icon: '<span class="av">–</span>' });
+  const pMax = Math.max(1, ...personRows.map((r) => r.value));
+
+  // by brand
+  const brandRows = S.brands.filter((b) => !b.archived && (!g || b.brand_group === g)).map((b) => {
+    const mine = open.filter((t) => t.brand_id === b.id);
+    return { label: b.name, value: mine.length, late: mine.filter(isLate).length, icon: brandLogo(b, 18), href: `#/brand/${b.id}` };
+  }).filter((r) => r.value).sort((a, b) => b.value - a.value);
+  const bMax = Math.max(1, ...brandRows.map((r) => r.value));
+
+  // finished per week, last 6 weeks
+  const weekStart = (d) => { const x = dayStart(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+  const w0 = weekStart(new Date());
+  const weeks = [...Array(6)].map((_, i) => { const s = addDays(w0, -7 * (5 - i)); return { s, e: addDays(s, 7), n: 0 }; });
+  for (const t of all) if (isDone(t) && t.completed_at) { const d = new Date(t.completed_at); const w = weeks.find((x) => d >= x.s && d < x.e); if (w) w.n++; }
+  const wMax = Math.max(1, ...weeks.map((w) => w.n));
+  const columns = `<div class="vbars">${weeks.map((w, i) => `<div class="vbar" title="Week of ${esc(fmtDay(w.s))}: ${w.n} completed">
+      <span class="vbar-v">${w.n || ''}</span><span class="vbar-fill" style="height:${(w.n / wMax) * 100}%"></span>
+      <span class="vbar-l">${i === 5 ? 'This week' : esc(w.s.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</span></div>`).join('')}</div>`;
+
+  return `<div class="dash">
+    <div class="tiles">
+      ${tile('Open tasks', open.length, 'not complete yet', '#/all')}
+      ${tile('Overdue', late.length, 'past their send time', '#/today', true)}
+      ${tile('Sending in 7 days', thisWeek.length, 'from today', '#/all')}
+      ${tile('Finished in 7 days', done7.length, 'moved to Complete', '')}
+    </div>
+    <div class="panels">
+      <section class="panel"><h3>Where work is</h3><p class="panel-sub">Open tasks by status</p>${bars(statusRows, sMax)}</section>
+      <section class="panel"><h3>Finished per week</h3><p class="panel-sub">Tasks moved to Complete</p>${columns}</section>
+      <section class="panel"><h3>Workload</h3><p class="panel-sub">Open tasks per person</p>${bars(personRows, pMax)}</section>
+      <section class="panel"><h3>Brands</h3><p class="panel-sub">Open tasks per brand</p>${bars(brandRows, bMax)}</section>
+    </div>
+  </div>`;
+}
+
+// ---- tools (Brands & links page, admin)
+function toolsBlock() {
+  return `<div class="section-title" style="margin-top:44px">Tools <button class="btn small ghost" data-act="newTool">Add tool</button></div>
+    <p class="note" style="margin-top:-4px">Links shown in everyone's sidebar under Tools.</p>
+    <table class="table">${S.tools.map((t) => `<tr><td>${esc(t.name)}</td><td style="color:var(--muted)">${esc(t.description || '')}</td>
+      <td><a class="u" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener">open ↗</a></td>
+      <td style="text-align:right"><button class="btn small ghost" data-act="editTool" data-id="${t.id}">Edit</button></td></tr>`).join('') || '<tr><td style="color:var(--muted)">No tools yet.</td></tr>'}</table>`;
+}
+function toolModal(id) {
+  const t = id ? S.tools.find((x) => x.id === id) : {};
+  modal(`<h3>${id ? 'Edit tool' : 'Add tool'}</h3>
+    <label class="field"><span>Name</span><input class="input" name="name" required value="${esc(t.name || '')}"></label>
+    <label class="field"><span>Link</span><input class="input" name="url" required value="${esc(t.url || '')}" placeholder="https://…"></label>
+    <label class="field"><span>What it is for (optional)</span><input class="input" name="description" value="${esc(t.description || '')}"></label>
+    ${id ? `<label style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="checkbox" name="remove"> Remove this tool</label>` : ''}`,
+  async (fd) => {
+    if (id && fd.get('remove') === 'on') { const { error } = await sb.from('tools').delete().eq('id', id); if (error) throw error; }
+    else {
+      const row = { name: String(fd.get('name') || '').trim(), url: String(fd.get('url') || '').trim(), description: String(fd.get('description') || '').trim() || null };
+      if (!row.name || !safeUrl(row.url)) return 'Add a name and a link starting with https://';
+      const { error } = id ? await sb.from('tools').update(row).eq('id', id) : await sb.from('tools').insert({ ...row, position: S.tools.length + 1 });
+      if (error) throw error;
+    }
+    await loadTools(); render();
+  });
+}
+async function loadTools() {
+  const { data, error } = await sb.from('tools').select('*').order('position').order('name');
+  if (!error) S.tools = data || [];
+}
+
+// ---- invite text
+function inviteText(p) {
+  const url = location.origin + location.pathname;
+  return `Hi ${p.name.split(' ')[0]}, we now manage all brand tasks in Alif PM.\n\n1. Open ${url}\n2. Click "Create an account" and use this email: ${p.email}\n3. Pick a password, then click the confirmation link Supabase emails you.\n\nYou will land straight on "My tasks". Bookmark the page.`;
+}
+
+// ---- quick finder (Cmd/Ctrl + K)
+function finder() {
+  const el = document.getElementById('modal');
+  el.innerHTML = `<div class="modal-bg" data-act="closeModal"><div class="modal finder"><input class="input" id="fq" placeholder="Jump to a brand or task…" autocomplete="off"><div id="fres" class="fres"></div></div></div>`;
+  const q = document.getElementById('fq'); q.focus();
+  const draw = () => {
+    const s = q.value.trim().toLowerCase();
+    const brands = S.brands.filter((b) => !b.archived && (!s || b.name.toLowerCase().includes(s))).slice(0, s ? 5 : 8)
+      .map((b) => ({ href: `#/brand/${b.id}`, html: `${brandLogo(b, 18)}<span>${esc(b.name)}</span><span class="hint">Brand</span>` }));
+    const tasks = s ? [...S.tasks.values()].filter((t) => (t.title + ' ' + cleanTitle(t)).toLowerCase().includes(s)).slice(0, 8)
+      .map((t) => ({ href: `#/all/t/${t.id}`, html: `${dot(t, false)}<span class="ft">${esc(cleanTitle(t))}</span><span class="hint">${esc(brandOf(t.brand_id)?.name || '')}</span>` })) : [];
+    const items = [...brands, ...tasks];
+    document.getElementById('fres').innerHTML = items.map((x, i) => `<a href="${x.href}" class="${i === 0 ? 'on' : ''}">${x.html}</a>`).join('') || '<div class="muted-note">No matches</div>';
+  };
+  q.addEventListener('input', draw);
+  q.addEventListener('keydown', (e) => {
+    const links = [...document.querySelectorAll('#fres a')]; const i = links.findIndex((a) => a.classList.contains('on'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = (i + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length; links.forEach((a, k) => a.classList.toggle('on', k === n)); links[n]?.scrollIntoView({ block: 'nearest' }); }
+    if (e.key === 'Enter' && links[i]) { e.preventDefault(); location.hash = links[i].getAttribute('href'); closeModal(); }
+  });
+  document.getElementById('fres').addEventListener('click', () => setTimeout(closeModal, 0));
+  draw();
+}
+
+// ---- drag and drop (pointer based: works with mouse, trackpad and touch)
+let drag = null;
+function dropTargetAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  return el?.closest('[data-col], [data-drop-status]') || null;
+}
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const card = e.target.closest('[data-drag]');
+  if (!card || e.target.closest('button, a, input, select, textarea')) return;
+  drag = { id: card.dataset.drag, card, x: e.clientX, y: e.clientY, ghost: null, target: null };
+});
+document.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  if (!drag.ghost) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+    const r = drag.card.getBoundingClientRect();
+    drag.ghost = drag.card.cloneNode(true);
+    drag.ghost.className += ' drag-ghost';
+    drag.ghost.style.width = r.width + 'px';
+    drag.dx = drag.x - r.left; drag.dy = drag.y - r.top;
+    document.body.appendChild(drag.ghost);
+    drag.card.classList.add('dragging');
+    document.body.classList.add('is-dragging');
+  }
+  drag.ghost.style.transform = `translate(${e.clientX - drag.dx}px, ${e.clientY - drag.dy}px) rotate(1.5deg)`;
+  const t = dropTargetAt(e.clientX, e.clientY);
+  if (t !== drag.target) { drag.target?.classList.remove('drop'); drag.target = t; t?.classList.add('drop'); }
+});
+function endDrag(e, cancel) {
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (!d.ghost) return;               // it was a click, not a drag
+  d.ghost.remove(); d.card.classList.remove('dragging'); document.body.classList.remove('is-dragging');
+  d.target?.classList.remove('drop');
+  suppressClick = true; setTimeout(() => { suppressClick = false; }, 50);
+  const status = d.target && (d.target.dataset.col || d.target.dataset.dropStatus);
+  if (!cancel && status) setStatus(d.id, status);
+}
+let suppressClick = false;
+document.addEventListener('pointerup', (e) => endDrag(e, false));
+document.addEventListener('pointercancel', (e) => endDrag(e, true));
+document.addEventListener('click', (e) => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+
+
 function renderSide() {
   const r = S.route; const uid = S.me.id;
   const open = [...S.tasks.values()].filter((t) => !isDone(t));
   const count = (fn) => open.filter(fn).length || '';
   const soon = addDays(dayStart(new Date()), 2);
-  const nav = (hash, label, n, on) => `<div class="nav-row ${on ? 'on' : ''}"><a class="nav-item" href="${hash}"><span class="name">${label}</span><span class="count">${n}</span></a></div>`;
-  const brands = S.brands.filter((b) => !b.archived);
+  const nav = (hash, label, n, on, icon = '') => `<div class="nav-row ${on ? 'on' : ''}"><a class="nav-item" href="${hash}">${icon}<span class="name">${label}</span><span class="count">${n}</span></a></div>`;
+  const brandRow = (b) => {
+    const nu = safeUrl(b.notion_url);
+    return `<div class="nav-row ${r.page === 'brand' && r.id === b.id ? 'on' : ''}">
+      <a class="nav-item" href="#/brand/${b.id}">${brandLogo(b, 18)}<span class="name">${esc(b.name)}</span><span class="count">${count((t) => t.brand_id === b.id)}</span></a>
+      ${nu ? `<a class="notion-link" href="${esc(nu)}" target="_blank" rel="noopener" title="Open ${esc(b.name)} in Notion">${ICON.notion}</a>` : ''}
+    </div>`;
+  };
+  const shown = S.brands.filter((b) => !b.archived);
+  const closedSec = new Set(JSON.parse(localStorage.getItem('pm.sec') || '[]'));
+  const section = (key, label, items, extra = '') => items ? `<div class="nav-label" data-sec="${key}"><span class="sec-t"><span class="chev ${closedSec.has(key) ? 'shut' : ''}">▾</span>${label}</span>${extra}</div>
+    ${closedSec.has(key) ? '' : `<nav>${items}</nav>`}` : '';
+  const darkNow = document.documentElement.dataset.theme === 'dark';
   document.getElementById('side').innerHTML = `
-    <div class="side-head"><span class="logo">A</span>${esc(APP_NAME)}</div>
+    <div class="side-head"><span class="logo">A</span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Jump to (⌘K)">⌘K</button></div>
     <div class="side-scroll">
     <nav>
       ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today')}
       ${nav('#/mine', 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine')}
       ${nav('#/all', 'All tasks', open.length || '', r.page === 'all')}
+      ${nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard')}
     </nav>
-    <div class="nav-label"><span>Brands</span>${isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : ''}</div>
-    <nav>
-      ${brands.map((b) => {
-        const nu = safeUrl(b.notion_url);
-        return `<div class="nav-row ${r.page === 'brand' && r.id === b.id ? 'on' : ''}">
-          <a class="nav-item" href="#/brand/${b.id}"><span class="name">${esc(b.name)}</span><span class="count">${count((t) => t.brand_id === b.id)}</span></a>
-          ${nu ? `<a class="notion-link" href="${esc(nu)}" target="_blank" rel="noopener" title="Open ${esc(b.name)} in Notion">${ICON.notion}</a>` : ''}
-        </div>`;
-      }).join('')}
-    </nav>
-    ${isAdmin() ? `<div class="nav-label"><span>Admin</span></div><nav>
-      ${nav('#/brands', 'Brands &amp; links', '', r.page === 'brands')}
-      ${nav('#/team', 'Team', S.profiles.filter((p) => !p.active).length ? `${S.profiles.filter((p) => !p.active).length} waiting` : '', r.page === 'team')}
-    </nav>` : ''}
+    ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
+      i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
+    ${S.tools.length ? section('tools', 'Tools', S.tools.map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${ICON_GRID}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
+    ${isAdmin() ? section('admin', 'Admin', nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands')
+      + nav('#/team', 'Team', S.profiles.filter((p) => !p.active).length ? `${S.profiles.filter((p) => !p.active).length} waiting` : '', r.page === 'team')) : ''}
     </div>
     <div class="side-foot"><span class="av" style="margin:0">${esc(initials(S.me.name))}</span><span class="who" data-act="profile" title="Your profile">${esc(S.me.name)}</span>
+      <button class="icon-btn" data-act="theme" title="${darkNow ? 'Light mode' : 'Dark mode'}">${darkNow ? ICON_SUN : ICON_MOON}</button>
       <button data-act="signout">Sign out</button></div>`;
 }
 
@@ -526,7 +733,8 @@ function filterBar(showBrand) {
     ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}</span><span class="sep"></span>` : ''}
     ${r.page !== 'mine' ? `<select class="ghost-select ${f.who ? 'set' : ''}" data-f="who">${opt('', 'Anyone', f.who)}${opt(S.me.id, 'Me', f.who)}${opt('none', 'Unassigned', f.who)}
       ${active.filter((p) => p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>` : ''}
-    ${showBrand ? `<select class="ghost-select ${f.brand ? 'set' : ''}" data-f="brand">${opt('', 'All brands', f.brand)}${S.brands.filter((b) => !b.archived).map((b) => opt(b.id, b.name, f.brand)).join('')}</select>` : ''}
+    ${showBrand ? `<select class="ghost-select ${f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brand groups', f.bgroup)}${GROUPS.slice(0, 2).map(([k, l]) => opt(k, l, f.bgroup)).join('')}</select>` : ''}
+    ${showBrand ? `<select class="ghost-select ${f.brand ? 'set' : ''}" data-f="brand">${opt('', 'All brands', f.brand)}${S.brands.filter((b) => !b.archived && (!f.bgroup || b.brand_group === f.bgroup)).map((b) => opt(b.id, b.name, f.brand)).join('')}</select>` : ''}
     <select class="ghost-select ${f.type ? 'set' : ''}" data-f="type">${opt('', 'All types', f.type)}${S.types.map((t) => opt(t.key, t.label, f.type)).join('')}</select>
     <span style="flex:1"></span>
     ${r.page !== 'today' ? `<span class="tabs">${['date', 'status'].map((g) => `<button data-group="${g}" class="${S.group === g ? 'on' : ''}">By ${g}</button>`).join('')}</span><span class="sep"></span>` : ''}
@@ -539,8 +747,15 @@ function renderMain() {
   const menu = `<button class="btn small menu-btn" data-act="menu">☰</button>`;
   if (r.page === 'team') { top.innerHTML = `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span><button class="btn primary" data-act="newPerson">Add person</button></div>`; content.innerHTML = teamPage(); return; }
   if (r.page === 'brands') {
-    top.innerHTML = `<div class="topbar">${menu}<h2>Brands &amp; links</h2><span class="spacer"></span><button class="btn primary" data-act="newBrand">Add brand</button></div>`;
+    top.innerHTML = `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span><button class="btn primary" data-act="newBrand">Add brand</button></div>`;
     content.innerHTML = brandsPage(); return;
+  }
+  if (r.page === 'dashboard') {
+    const opt = (v, l) => `<option value="${v}" ${S.f.bgroup === v ? 'selected' : ''}>${l}</option>`;
+    top.innerHTML = `<div class="topbar">${menu}<h2>Dashboard</h2><span class="spacer"></span>
+      <select class="ghost-select ${S.f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brands')}${opt('main', 'Main brands')}${opt('ltv', 'LTV Lab brands')}</select></div>
+      <div class="subline"><span>Live numbers from every task in Alif PM</span></div><div class="toolbar" style="padding-top:8px"></div>`;
+    content.innerHTML = dashboardPage(); return;
   }
   let title = 'Due soon'; let sub = '<span>Overdue, today and tomorrow</span>';
   if (r.page === 'all') { title = 'All tasks'; sub = ''; }
@@ -550,10 +765,10 @@ function renderMain() {
     if (!b) { top.innerHTML = `<div class="topbar">${menu}<h2>Brand not found</h2></div>`; content.innerHTML = ''; return; }
     title = b.name;
     const ext = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="ext ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${strong ? ICON.notion : ''}${label} ↗</a>` : ''; };
-    sub = `${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${ext(b.figma_url, 'Figma')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
+    sub = `<span class="badge">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main brand'}</span>${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${ext(b.figma_url, 'Figma file')}${ext(b.website_url, 'Website')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
       ${isAdmin() ? `<a href="#" class="ext" data-act="editBrand" data-id="${b.id}">Edit links</a>` : ''}`;
   }
-  top.innerHTML = `<div class="topbar">${menu}<h2>${esc(title)}</h2><span class="spacer"></span>
+  top.innerHTML = `<div class="topbar">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
     <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${filterBar(r.page !== 'brand')}`;
   const list = visibleTasks();
   const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && r.page !== 'today';
@@ -580,13 +795,13 @@ function toggleGroup(key) {
 function listView(list) {
   const showBrand = S.route.page !== 'brand';
   return groupTasks(list).map((g) => `<div class="group ${isClosed(g.key) ? 'closed' : ''}">
-    <div class="group-head ${g.cls || ''}" data-toggle="${esc(g.key)}"><span class="chev">▾</span>${esc(g.label)} <span class="n">${g.items.length}</span></div>
-    <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''}" data-open="${t.id}">
+    <div class="group-head ${g.cls || ''}" data-toggle="${esc(g.key)}" ${S.group === 'status' && S.route.page !== 'today' ? `data-drop-status="${esc(g.key)}"` : ''}><span class="chev">▾</span>${esc(g.label)} <span class="n">${g.items.length}</span></div>
+    <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''}" data-open="${t.id}" ${S.group === 'status' && S.route.page !== 'today' ? `data-drag="${t.id}"` : ''}>
       ${dot(t)}
       <span class="title" title="${esc(t.title)}">${esc(cleanTitle(t))}</span>
       ${kind(t)}${flag(t.priority)}
       <span class="meta">
-        ${showBrand ? `<span class="brand">${esc(brandOf(t.brand_id)?.name || '')}</span>` : ''}
+        ${showBrand ? `<span class="brand">${brandLogo(brandOf(t.brand_id), 16)}<span>${esc(brandOf(t.brand_id)?.name || '')}</span></span>` : ''}
         <span class="when ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true)) || (t.due_at ? 'Due ' + esc(fmtDue(t.due_at)) : '')}</span>
         <span class="who">${avatars(t.assignees)}</span>
       </span>
@@ -600,9 +815,9 @@ function boardView(list) {
   return `<div class="board">${cols.map((s) => {
     const items = list.filter((t) => t.status === s.key);
     return `<div class="col" data-col="${s.key}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span></div>
-      <div class="col-body">${items.map((t) => `<div class="card" draggable="true" data-open="${t.id}" data-drag="${t.id}">
+      <div class="col-body">${items.map((t) => `<div class="card" data-open="${t.id}" data-drag="${t.id}">
         <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
-        <div class="meta"><span>${esc(brandOf(t.brand_id)?.name || '')}</span>${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>` : ''}
+        <div class="meta"><span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>` : ''}
         ${avatars(t.assignees)}</div></div>`).join('')}</div></div>`;
   }).join('')}</div>`;
 }
@@ -746,7 +961,11 @@ function saveField(id, field, value) {
 function teamPage() {
   if (!isAdmin()) return '<div class="empty">Admins only.</div>';
   const rows = [...S.profiles].sort((a, b) => (a.active === b.active ? a.name.localeCompare(b.name) : a.active ? 1 : -1));
-  return `<p style="color:var(--muted);margin-top:0">Add a person here, then send them the app link. They click "Create an account" with the same email and they are in. Anyone else who signs up waits here for your approval.</p>
+  return `<div class="how"><b>How inviting works</b><ol>
+      <li>Click <b>Add person</b> with their name and email (your 3 designers are already added).</li>
+      <li>Click <b>Copy invite</b> next to them and send it on Slack or WhatsApp.</li>
+      <li>They open the link, click <b>Create an account</b> with that same email, and confirm the email Supabase sends.</li>
+      <li>They are in, and land on <b>My tasks</b>. Anyone who signs up with an email you did not add waits here for <b>Approve</b>.</li></ol></div>
   <table class="table"><tr><th>Name</th><th>Email</th><th>Role</th><th>Access</th><th></th></tr>
   ${rows.map((p) => `<tr><td>${esc(p.name)}${p.id === S.me.id ? ' <span class="badge">you</span>' : ''}</td><td>${esc(p.email)}</td>
     <td><select class="input" data-role="${p.id}" style="width:auto">${['member', 'admin'].map((r) => `<option ${p.role === r ? 'selected' : ''} value="${r}">${r === 'admin' ? 'Admin' : 'Team member'}</option>`).join('')}</select></td>
@@ -754,18 +973,19 @@ function teamPage() {
     <td style="text-align:right;white-space:nowrap">${p.active
       ? (p.id === S.me.id ? '' : `<button class="btn small" data-act="toggleActive" data-id="${p.id}">Remove access</button>`)
       : `<button class="btn small primary" data-act="toggleActive" data-id="${p.id}">Approve</button>`}
-      ${p.user_id ? `<button class="btn small" data-act="resetPw" data-id="${p.id}">Set password</button>` : `<button class="btn small" data-act="editPerson" data-id="${p.id}">Edit</button>`}</td></tr>`).join('')}
+      ${p.user_id ? `<button class="btn small ghost" data-act="resetPw" data-id="${p.id}">Set password</button>` : `<button class="btn small" data-act="copyInvite" data-id="${p.id}">Copy invite</button><button class="btn small ghost" data-act="editPerson" data-id="${p.id}">Edit</button>`}</td></tr>`).join('')}
   </table>`;
 }
 
 function brandsPage() {
   if (!isAdmin()) return '<div class="empty">Admins only.</div>';
-  const cell = (u) => { const s = safeUrl(u); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener">open ↗</a>` : '<span style="color:var(--faint)">—</span>'; };
-  return `<table class="table"><tr><th>Brand</th><th>Notion brain</th><th>Figma</th><th>Klaviyo</th><th>Calendar</th><th>Open tasks</th><th></th></tr>
-  ${S.brands.map((b) => `<tr style="${b.archived ? 'opacity:.5' : ''}"><td><a href="#/brand/${b.id}">${esc(b.name)}</a>${b.archived ? ' <span class="badge">archived</span>' : ''}</td>
-    <td>${safeUrl(b.notion_url) ? cell(b.notion_url) : '<span class="badge warn">missing</span>'}</td><td>${cell(b.figma_url)}</td><td>${cell(b.klaviyo_url)}</td><td>${cell(b.calendar_url)}</td>
+  const cell = (u) => { const s = safeUrl(u); return s ? `<a class="u" href="${esc(s)}" target="_blank" rel="noopener">open ↗</a>` : '<span style="color:var(--faint)">—</span>'; };
+  return `<table class="table"><tr><th>Brand</th><th>Group</th><th>Notion brain</th><th>Figma</th><th>Website</th><th>Klaviyo</th><th>Calendar</th><th>Open</th><th></th></tr>
+  ${[...S.brands].sort((a, b) => (a.brand_group || '').localeCompare(b.brand_group || '') || a.name.localeCompare(b.name)).map((b) => `<tr style="${b.archived ? 'opacity:.5' : ''}"><td><a href="#/brand/${b.id}" style="display:inline-flex;gap:10px;align-items:center">${brandLogo(b, 22)}${esc(b.name)}</a>${b.archived ? ' <span class="badge">archived</span>' : ''}</td>
+    <td style="color:var(--muted)">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main'}</td>
+    <td>${safeUrl(b.notion_url) ? cell(b.notion_url) : '<span class="badge warn">missing</span>'}</td><td>${cell(b.figma_url)}</td><td>${cell(b.website_url)}</td><td>${cell(b.klaviyo_url)}</td><td>${cell(b.calendar_url)}</td>
     <td>${[...S.tasks.values()].filter((t) => t.brand_id === b.id && !isDone(t)).length}</td>
-    <td style="text-align:right"><button class="btn small" data-act="editBrand" data-id="${b.id}">Edit</button></td></tr>`).join('')}</table>`;
+    <td style="text-align:right"><button class="btn small ghost" data-act="editBrand" data-id="${b.id}">Edit</button></td></tr>`).join('')}</table>${toolsBlock()}`;
 }
 
 // ---------------------------------------------------------------- modals
@@ -816,14 +1036,17 @@ function brandModal(id) {
   const f = (name, label, ph) => `<label class="field"><span>${label}</span><input class="input" name="${name}" value="${esc(b[name] || '')}" placeholder="${ph}"></label>`;
   modal(`<h3>${id ? 'Edit brand' : 'Add brand'}</h3>
     <label class="field"><span>Name</span><input class="input" name="name" required value="${esc(b.name || '')}"></label>
+    <label class="field"><span>Group</span><select class="input" name="brand_group">${GROUPS.map(([k, l]) => `<option value="${k}" ${(b.brand_group || 'main') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     ${f('notion_url', 'Notion brain link', 'https://www.notion.so/…')}${f('figma_url', 'Figma file', 'https://www.figma.com/…')}
+    ${f('website_url', 'Website', 'https://…')}${f('logo_url', 'Logo image link (square works best)', 'https://…/logo.png')}
     ${f('klaviyo_url', 'Klaviyo account', 'https://www.klaviyo.com/…')}${f('calendar_url', 'Campaign calendar', 'https://docs.google.com/…')}
     <label class="field"><span>Notes for the team</span><textarea class="input" name="notes" style="min-height:70px">${esc(b.notes || '')}</textarea></label>
     ${id ? `<label style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="checkbox" name="archived" ${b.archived ? 'checked' : ''}> Archived (hidden from the sidebar)</label>` : ''}`,
   async (fd) => {
     const row = { name: String(fd.get('name') || '').trim(), notes: String(fd.get('notes') || '').trim() || null };
     if (!row.name) return 'Name is required.';
-    for (const k of ['notion_url', 'figma_url', 'klaviyo_url', 'calendar_url']) {
+    row.brand_group = fd.get('brand_group') || 'main';
+    for (const k of ['notion_url', 'figma_url', 'website_url', 'logo_url', 'klaviyo_url', 'calendar_url']) {
       const v = String(fd.get(k) || '').trim();
       if (!isUrlOrEmpty(v)) return 'Links must start with https://';
       row[k] = v || null;
@@ -947,10 +1170,17 @@ document.addEventListener('click', async (e) => {
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; render(); document.querySelector(`[data-field="${S.editLink}"]`)?.focus(); }
       else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
       else if (act === 'editPerson') personModal(id);
+      else if (act === 'newTool') toolModal(null);
+      else if (act === 'editTool') toolModal(id);
+      else if (act === 'theme') toggleTheme();
+      else if (act === 'finder') finder();
+      else if (act === 'copyInvite') { await navigator.clipboard.writeText(inviteText(person(id))); toast('Invite copied. Paste it to them on Slack or WhatsApp.'); }
     } catch (ex) { toast(errMsg(ex), { error: true }); }
     return;
   }
   if (e.target.closest('a')) { document.getElementById('side')?.classList.remove('open'); return; }
+  const sec = e.target.closest('[data-sec]');
+  if (sec) { const set = new Set(JSON.parse(localStorage.getItem('pm.sec') || '[]')); const k = sec.dataset.sec; set.has(k) ? set.delete(k) : set.add(k); localStorage.setItem('pm.sec', JSON.stringify([...set])); render(); return; }
   const row = e.target.closest('[data-open]');
   if (row) openTask(row.dataset.open);
   const tg = e.target.closest('[data-toggle]'); if (tg) { toggleGroup(tg.dataset.toggle); return; }
@@ -973,7 +1203,11 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', async (e) => {
   const el = e.target;
-  if (el.dataset.f && el.dataset.f !== 'q') { S.f[el.dataset.f] = el.value; render(); return; }
+  if (el.dataset.f && el.dataset.f !== 'q') {
+    S.f[el.dataset.f] = el.value;
+    if (el.dataset.f === 'bgroup') { localStorage.setItem('pm.bgroup', el.value); if (S.f.brand && brandOf(S.f.brand)?.brand_group !== el.value) S.f.brand = ''; }
+    render(); return;
+  }
   if (el.dataset.role) {
     const { error } = await sb.from('profiles').update({ role: el.value }).eq('id', el.dataset.role);
     if (error) toast(errMsg(error), { error: true }); else toast('Role updated');
@@ -1011,6 +1245,7 @@ document.addEventListener('focusout', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
   if (e.key === 'Escape') {
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
     else if (document.getElementById('modal')?.innerHTML) closeModal();
@@ -1028,16 +1263,6 @@ document.addEventListener('submit', async (e) => {
   btn.disabled = false;
   if (error) { toast(errMsg(error), { error: true }); return; }
   ta.value = ''; S.cdraft = ''; loadTaskExtras(S.route.task);
-});
-
-// board drag & drop
-document.addEventListener('dragstart', (e) => { const c = e.target.closest?.('[data-drag]'); if (c) e.dataTransfer.setData('text/plain', c.dataset.drag); });
-document.addEventListener('dragover', (e) => { const col = e.target.closest?.('[data-col]'); if (col) { e.preventDefault(); col.classList.add('drop'); } });
-document.addEventListener('dragleave', (e) => { const col = e.target.closest?.('[data-col]'); if (col && !col.contains(e.relatedTarget)) col.classList.remove('drop'); });
-document.addEventListener('drop', (e) => {
-  const col = e.target.closest?.('[data-col]'); if (!col) return;
-  e.preventDefault(); col.classList.remove('drop');
-  const id = e.dataTransfer.getData('text/plain'); if (id) setStatus(id, col.dataset.col);
 });
 
 window.addEventListener('online', () => { S.offline = false; refresh(true); });
