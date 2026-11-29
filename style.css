@@ -612,3 +612,5 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
   .t-side { overflow: visible; border-left: 0; border-top: 1px solid var(--line); }
 }
 .content:has(> .board) { padding-bottom: 12px; }
+.cfoot:has(> .avatars:only-child:empty) { display: none; }
+.props textarea.title-input { overflow: hidden; }
