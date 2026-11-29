@@ -265,7 +265,7 @@ function openTask(id) { go(basePath() + '/t/' + id); }
 function closeTask() { flushPending(); go(basePath()); }
 let lastTask = null;
 function resetFilters() { Object.assign(S.f, { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' }); }
-const hasFilters = () => !!(S.f.q || S.f.type || S.f.who || S.f.brand || S.f.bgroup);
+const hasFilters = () => !!(S.f.q || S.f.type || S.f.who || S.f.when || S.f.brand || S.f.bgroup);
 function onRoute() {
   const before = S.route.page + '/' + S.route.id;
   parseRoute();
@@ -296,7 +296,7 @@ function visibleTasks() {
   if (f.type) list = list.filter((t) => (f.type.startsWith('k:') ? t.category === f.type.slice(2) : t.type === f.type));
   if (f.who === 'none' && r.page !== 'mine') list = list.filter((t) => !t.assignees.length);
   else if (f.who && r.page !== 'mine') list = list.filter((t) => t.assignees.includes(f.who));
-  if (f.when && r.page !== 'today') list = list.filter((t) => {
+  if (f.when) list = list.filter((t) => {
     const d = sendDate(t);
     if (f.when === 'none') return !d;
     if (!d) return false;
@@ -1098,7 +1098,7 @@ function filterBar(showBrand) {
     ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}${tab('archived', 'Archived')}</span><span class="sep"></span>` : ''}
     ${r.page !== 'mine' ? `<select class="ghost-select ${f.who ? 'set' : ''}" data-f="who">${opt('', 'Anyone', f.who)}${opt(S.me.id, 'Me', f.who)}${opt('none', 'Unassigned', f.who)}
       ${active.filter((p) => p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>` : ''}
-    ${showBrand ? `<select class="ghost-select ${f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brand groups', f.bgroup)}${GROUPS.slice(0, 2).map(([k, l]) => opt(k, l, f.bgroup)).join('')}</select>` : ''}
+    ${showBrand && r.page !== 'mine' ? `<select class="ghost-select ${f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brand groups', f.bgroup)}${GROUPS.slice(0, 2).map(([k, l]) => opt(k, l, f.bgroup)).join('')}</select>` : ''}
     ${showBrand ? `<select class="ghost-select ${f.brand ? 'set' : ''}" data-f="brand">${opt('', 'All brands', f.brand)}${S.brands.filter((b) => !b.archived && (!f.bgroup || b.brand_group === f.bgroup)).map((b) => opt(b.id, b.name, f.brand)).join('')}</select>` : ''}
     <select class="ghost-select ${f.type ? 'set' : ''}" data-f="type">${opt('', 'All types', f.type)}${opt('k:campaign', 'Campaigns', f.type)}${opt('k:flow', 'Flows', f.type)}<option disabled>──────</option>${S.types.map((t) => opt(t.key, t.label, f.type)).join('')}</select>
     <span style="flex:1"></span>
@@ -1107,9 +1107,52 @@ function filterBar(showBrand) {
   </div>`;
 }
 
+// greeting + big numbers. Each number is a button that filters the list below it.
+function hero(page) {
+  const personal = page === 'mine';
+  const pool = [...S.tasks.values()].filter((t) => !brandOf(t.brand_id)?.archived && (!personal || t.assignees.includes(S.me.id)));
+  const open = pool.filter((t) => !isDone(t));
+  const t0 = dayStart(new Date()); const t1 = addDays(t0, 1); const t2 = addDays(t0, 2); const t7 = addDays(t0, 7);
+  const between = (a, b) => open.filter((t) => { const d = sendDate(t); return d && d >= a && d < b; }).length;
+  const late = open.filter(isLate).length; const today = between(t0, t1); const tomorrow = between(t1, t2);
+  const done = pool.filter((t) => isDone(t) && t.completed_at && new Date(t.completed_at) >= addDays(t0, -6)).length;
+  const count = personal ? open.length : open.filter((t) => { const d = sendDate(t); return d && d < t2; }).length;
+  const line = !count ? 'You are all clear.' : personal ? `${count} task${count > 1 ? 's' : ''} on your plate.` : `${count} task${count > 1 ? 's' : ''} need attention.`;
+  const tile = (key, label, n, hint, cls = '') => {
+    const on = key === 'none-who' ? S.f.who === 'none' : key && S.f.when === key;
+    const tag = key === null ? 'div' : 'button';
+    return `<${tag} class="stat ${n && cls ? cls : ''} ${on ? 'on' : ''}" ${key === null ? '' : `data-tile="${key}" aria-pressed="${!!on}"`}><span class="stat-label">${label}</span><b>${n}</b><span class="stat-hint">${hint}</span></${tag}>`;
+  };
+  return `<section class="hero ${late ? 'has-late' : ''}">
+    <div class="hero-chip"><i></i>${esc(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }))}</div>
+    <h1>${esc((S.me.name || '').trim().split(/\s+/)[0] || 'Hello')},<br><em>${line}</em></h1>
+    <div class="stats">
+      ${personal ? tile('', 'My tasks', open.length, 'Assigned to you') : ''}
+      ${tile('overdue', 'Overdue', late, 'Past send date', 'bad')}
+      ${tile('today', 'Today', today, 'Sends today', 'warn')}
+      ${tile('tomorrow', 'Tomorrow', tomorrow, 'Sends tomorrow')}
+      ${personal ? tile('week', 'Next 7 days', between(t0, t7), 'Including today') : tile('none-who', 'Unassigned', open.filter((t) => !t.assignees.length).length, 'Nobody on it')}
+      ${tile(null, 'Done', done, 'Last 7 days', 'good')}
+    </div>
+  </section>`;
+}
+function pickTile(key) {
+  if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
+  else S.f.when = S.f.when === key ? '' : key;
+  if (S.route.page === 'mine') { S.f.status = 'open'; if (!key) S.f.when = ''; }
+  S.sel.clear(); render();
+}
+
+let lastView = '';
 function renderMain() {
   const r = S.route; const top = document.getElementById('top'); const content = document.getElementById('content');
   const menu = `<button class="btn small menu-btn" data-act="menu">☰</button>`;
+  // a soft entrance when you move to another page, not on every refresh
+  const view = r.page + '/' + (r.id || '') + '/' + S.view;
+  if (view !== lastView) {
+    lastView = view; content.classList.remove('enter'); void content.offsetWidth; content.classList.add('enter');
+    clearTimeout(renderMain.t); renderMain.t = setTimeout(() => content.classList.remove('enter'), 600);
+  }
   if (r.page === 'team') { top.innerHTML = `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`; content.innerHTML = teamPage(); return; }
   if (r.page === 'brands') {
     top.innerHTML = `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newBrand">Add brand</button>' : ''}</div>`;
@@ -1122,16 +1165,10 @@ function renderMain() {
       <div class="subline"><span>Live numbers for ${S.dashGroup === 'ltv' ? 'LTV Lab' : 'main'} brands only. Only admins can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`;
     content.innerHTML = dashboardPage(); return;
   }
-  let title = 'Due soon'; let sub = '<span>Overdue, today and tomorrow</span>';
-  if (r.page === 'all') { title = 'All tasks'; sub = ''; }
-  if (r.page === 'mine') {
-    title = 'My tasks';
-    const mine = [...S.tasks.values()].filter((t) => t.assignees.includes(S.me.id) && !isDone(t));
-    const t0 = dayStart(new Date()); const t1 = addDays(t0, 1); const t7 = addDays(t0, 7);
-    const n = (fn) => mine.filter((t) => { const d = sendDate(t); return fn(t, d); }).length;
-    const late = n((t) => isLate(t)); const today = n((t, d) => d && d >= t0 && d < t1 && !isLate(t)); const week = n((t, d) => d && d >= t1 && d < t7);
-    sub = `<span class="sum ${late ? 'bad' : ''}"><b>${late}</b> overdue</span><span class="sum"><b>${today}</b> due today</span><span class="sum"><b>${week}</b> this week</span><span class="sum"><b>${mine.length}</b> open in total</span>`;
-  }
+  let title = 'Due soon'; let sub = '';
+  if (r.page === 'all') title = 'All tasks';
+  if (r.page === 'mine') title = 'My tasks';
+  const withHero = r.page === 'today' || r.page === 'mine';
   if (r.page === 'brand') {
     const b = brandOf(r.id);
     if (!b) { top.innerHTML = `<div class="topbar">${menu}<h2>Brand not found</h2></div>`; content.innerHTML = ''; return; }
@@ -1140,9 +1177,11 @@ function renderMain() {
     sub = `<span class="badge">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main brand'}</span>${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${ext(b.figma_url, 'Figma file')}${ext(b.website_url, 'Website')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
       ${isAdmin() ? `<a href="#" class="ext" data-act="brandMenu" data-id="${b.id}">Brand options</a>` : ''}`;
   }
-  top.innerHTML = `<div class="topbar">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
-    <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${filterBar(r.page !== 'brand')}`;
-  if (S.f.status === 'archived' && !S.archivedLoaded) { content.innerHTML = '<div class="empty">Loading archived tasks…</div>'; loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
+  top.innerHTML = `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
+    <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${withHero ? '' : filterBar(r.page !== 'brand')}`;
+  // on the two home pages the greeting and filters scroll with the list
+  const head = withHero ? hero(r.page) + filterBar(true) : '';
+  if (S.f.status === 'archived' && !S.archivedLoaded) { content.innerHTML = head + '<div class="empty">Loading archived tasks…</div>'; loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
   const list = visibleTasks();
   const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && S.f.status !== 'archived' && r.page !== 'today';
   const older = showOlder ? `<div style="text-align:center;margin-top:24px"><button class="btn small ghost" data-act="older">Show tasks completed more than ${DONE_WINDOW_DAYS} days ago</button></div>` : '';
@@ -1150,10 +1189,10 @@ function renderMain() {
   const banner = S.f.status === 'archived'
     ? `<div class="banner">Archived tasks are hidden everywhere else. Open one to restore it, or select several and press Restore.</div>`
     : doneShown.length ? `<div class="banner">${doneShown.length} done task${doneShown.length > 1 ? 's' : ''} shown. <button class="btn small" data-act="archiveDone">Archive all of them</button></div>` : '';
-  if (S.view === 'calendar' && S.f.status !== 'archived') { content.innerHTML = banner + calendarView(list); return; }
-  if (!list.length && hasFilters()) { content.innerHTML = `${banner}<div class="empty">No tasks match your filters.<br><br><button class="btn small" data-act="clearFilters">Clear filters</button></div>${older}`; return; }
-  if (!list.length) { content.innerHTML = `${banner}<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : S.f.status === 'archived' ? 'Nothing archived.' : 'No tasks here.'}</div>${S.view === 'board' || S.f.status === 'archived' ? '' : `<div class="group">${qaddRow(S.group === 'status' ? 's:copy_needed' : 'd:none')}</div>`}${older}`; return; }
-  content.innerHTML = banner + (S.view === 'board' && S.f.status !== 'archived' ? boardView(list) : listView(list)) + older;
+  if (S.view === 'calendar' && S.f.status !== 'archived') { content.innerHTML = head + banner + calendarView(list); return; }
+  if (!list.length && hasFilters()) { content.innerHTML = `${head}${banner}<div class="empty">No tasks match your filters.<br><br><button class="btn small" data-act="clearFilters">Clear filters</button></div>${older}`; return; }
+  if (!list.length) { content.innerHTML = `${head}${banner}<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : S.f.status === 'archived' ? 'Nothing archived.' : 'No tasks here.'}</div>${S.view === 'board' || S.f.status === 'archived' ? '' : `<div class="group">${qaddRow(S.group === 'status' ? 's:copy_needed' : 'd:none')}</div>`}${older}`; return; }
+  content.innerHTML = head + banner + (S.view === 'board' && S.f.status !== 'archived' ? boardView(list) : listView(list)) + older;
 }
 
 const collapsed = new Set(JSON.parse(localStorage.getItem('pm.collapsed') || '[]'));
@@ -1234,6 +1273,7 @@ function renderDrawer() {
   });
   const wasEditing = el.dataset.task === id && S.editDesc;
   if (el.dataset.task !== id) { S.editDesc = false; S.editLink = null; }
+  if (el.dataset.task !== id) { const fresh = !el.dataset.task; el.className = fresh ? 'opening' : ''; if (fresh) { clearTimeout(renderDrawer.t); renderDrawer.t = setTimeout(() => { el.className = ''; }, 450); } }
   el.dataset.task = id;
   const b = brandOf(t.brand_id); const next = nextStatus(t); const st = statusOf(t.status);
   const inp = toInputs(t);
@@ -1593,6 +1633,8 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('a')) { document.getElementById('side')?.classList.remove('open'); return; }
   const pk = e.target.closest('[data-pick]');
   if (pk) { const id = pk.dataset.pick; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); render(); return; }
+  const tl = e.target.closest('[data-tile]');
+  if (tl) { pickTile(tl.dataset.tile); return; }
   const so = e.target.closest('[data-gsort]');
   if (so) { sortByDate(S.groupIds?.get(so.dataset.gsort) || []); return; }
   const gs = e.target.closest('[data-gsel]');
