@@ -9,7 +9,7 @@ const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
 
 // ---------------------------------------------------------------- state
 const S = {
-  session: null, me: null,
+  session: null, me: null, ccount: new Map(), showActivity: !!localStorage.getItem('pm.activity'),
   profiles: [], brands: [], statuses: [], types: [],
   tasks: new Map(),
   loaded: false, olderDoneLoaded: false,
@@ -152,6 +152,12 @@ async function loadAll() {
   for (const [id, patch] of S.dirty) { const t = m.get(id); if (t) m.set(id, { ...t, ...patch }); }  // unsaved local edits win
   S.tasks = m;
   S.loaded = true;
+  loadCommentCounts().then(scheduleRender).catch(() => {});
+}
+async function loadCommentCounts() {
+  const rows = await fetchAll(() => sb.from('comments').select('task_id').order('id'));
+  const n = new Map(); for (const r of rows) n.set(r.task_id, (n.get(r.task_id) || 0) + 1);
+  S.ccount = n;
 }
 
 async function loadOlderDone() {
@@ -181,6 +187,7 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'comments' }, (p) => {
       const tid = p.new?.task_id || p.old?.task_id;
       if (S.route.task && (!tid || tid === S.route.task)) loadTaskExtras(S.route.task);
+      clearTimeout(subscribe.counts); subscribe.counts = setTimeout(() => loadCommentCounts().then(scheduleRender).catch(() => {}), 800);
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tools' }, async () => { await loadTools(); scheduleRender(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'brands' }, async () => {
@@ -399,6 +406,9 @@ function render() {
   const scroll = document.querySelector('.content')?.scrollTop || 0;
   const sideways = document.querySelector('.content')?.scrollLeft || 0;
   const dscroll = document.querySelector('.drawer-body')?.scrollTop || 0;
+  const side = document.querySelector('.t-side')?.scrollTop || 0;
+  const mscroll = document.querySelector('.drawer-cols')?.scrollTop || 0;
+  const colScroll = new Map([...document.querySelectorAll('.col')].map((c) => [S.route.page + S.route.id + c.dataset.col, c.querySelector('.col-body')?.scrollTop || 0]));
 
   if (!document.querySelector('.shell')) {
     $app.innerHTML = `<div class="shell"><aside class="side" id="side"></aside>
@@ -413,6 +423,9 @@ function render() {
   document.querySelector('.content').scrollTop = scroll;
   document.querySelector('.content').scrollLeft = sideways;
   const db = document.querySelector('.drawer-body'); if (db) db.scrollTop = dscroll;
+  const ts = document.querySelector('.t-side'); if (ts) ts.scrollTop = side;
+  const dc = document.querySelector('.drawer-cols'); if (dc) dc.scrollTop = mscroll;
+  for (const c of document.querySelectorAll('.col')) { const y = colScroll.get(S.route.page + S.route.id + c.dataset.col); if (y) c.querySelector('.col-body').scrollTop = y; }
   if (keep) {
     const el = document.querySelector(`[data-keep="${keep}"]`);
     if (el && el !== document.activeElement) { el.focus(); try { el.setSelectionRange(...caret); } catch {} }
@@ -421,6 +434,10 @@ function render() {
 
 // ---- small icons
 const ICON = {
+  clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg>',
+  lines: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6"/></svg>',
+  chat: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3h10v8H7l-3 2.5V11H3z"/></svg>',
+  image: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M3 12l3.5-3.5 2.5 2.5 2-2 2.5 2.5"/></svg>',
   notion: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2" width="11" height="12" rx="2"/><path d="M5.5 5.5v5M5.5 5.5l5 5M10.5 5.5v5"/></svg>',
   ext: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V10M9 2h5v5M14 2 7 9"/></svg>',
   search: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>',
@@ -514,6 +531,69 @@ function dot(t, clickable = true) {
   return `<${tag} class="dot ${cls}" style="--c:${esc(s.color)}" title="${esc(s.label)}${clickable ? ' (click to change)' : ''}" ${clickable ? `data-act="statusMenu" data-id="${t.id}"` : ''}></${tag}>`;
 }
 const avatars = (ids) => `<span class="avatars">${ids.slice(0, 2).map((id) => `<span class="av" title="${esc(pname(id))}">${esc(initials(pname(id)))}</span>`).join('')}${ids.length > 2 ? `<span class="av">+${ids.length - 2}</span>` : ''}</span>`;
+// ---- design previews (private images; the app asks for short-lived links)
+const covers = new Map(); const wanted = new Set(); let coverTimer = null;
+function coverUrl(path) {
+  if (!path) return '';
+  const hit = covers.get(path);
+  if (hit && hit.until > Date.now()) return hit.url;
+  wanted.add(path);
+  if (!coverTimer) coverTimer = setTimeout(loadCovers, 30);
+  return '';
+}
+async function loadCovers() {
+  const paths = [...wanted]; wanted.clear(); coverTimer = null;
+  const { data, error } = await sb.storage.from('previews').createSignedUrls(paths, 86400);
+  const until = Date.now() + 80000 * 1000;
+  // remember failures for a minute so a missing file is not asked for again and again
+  for (const p of paths) covers.set(p, { url: '', until: Date.now() + 60000 });
+  if (!error) for (const r of data || []) if (r.signedUrl) covers.set(r.path, { url: r.signedUrl, until });
+  if (!error && (data || []).some((r) => r.signedUrl)) scheduleRender();
+}
+// shrink to email width as JPEG so thousands of previews fit in the free storage
+async function shrinkImage(file) {
+  const img = await createImageBitmap(file);
+  const w = Math.min(600, img.width); const h = Math.round(img.height * w / img.width);
+  const c = document.createElement('canvas'); c.width = w; c.height = Math.min(h, 16000);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, w, h);
+  for (const q of [0.82, 0.65, 0.45]) {
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
+    if (blob && blob.size <= 3 * 1024 * 1024) return blob;
+  }
+  throw new Error('That image is too large. Export it smaller and try again.');
+}
+let uploading = false;
+async function setPreview(id, file) {
+  const t = getTask(id); if (!t || uploading) return;
+  if (!/^image\//.test(file.type)) { toast('Choose an image (PNG or JPG).', { error: true }); return; }
+  uploading = true; toast('Adding the preview…');
+  try {
+    const blob = await shrinkImage(file);
+    const path = `${id}/${Date.now()}.jpg`;
+    const up = await sb.storage.from('previews').upload(path, blob, { contentType: 'image/jpeg' });
+    if (up.error) throw up.error;
+    const old = t.cover_path;
+    if (await updateTask(id, { cover_path: path })) { if (old) sb.storage.from('previews').remove([old]); toast('Design preview added'); }
+    else sb.storage.from('previews').remove([path]);
+  } catch (e) { toast('Preview not added: ' + errMsg(e), { error: true }); }
+  uploading = false;
+}
+async function removePreview(id) {
+  const t = getTask(id); if (!t?.cover_path || !confirm('Remove this design preview?')) return;
+  const old = t.cover_path;
+  if (await updateTask(id, { cover_path: null })) sb.storage.from('previews').remove([old]);
+}
+const avatarTone = (name) => `--h:${[...String(name)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 360, 7)}`;
+function cardFoot(t) {
+  const d = sendDate(t); const today = d && ymd(d) === ymd(new Date());
+  const n = S.ccount?.get(t.id) || 0;
+  return `<div class="cfoot">
+    ${d ? `<span class="chip ${isDone(t) ? 'done' : isLate(t) ? 'late' : today ? 'today' : ''}" title="Send date">${ICON.clock}${esc(fmtSend(t, true))}</span>` : ''}
+    ${t.description ? `<span class="ci" title="Has a brief">${ICON.lines}</span>` : ''}
+    ${n ? `<span class="ci" title="${n} comment${n > 1 ? 's' : ''}">${ICON.chat}${n}</span>` : ''}
+    ${t.figma_url ? '<span class="ci" title="Has a Figma design">Figma</span>' : ''}
+    ${avatars(t.assignees)}</div>`;
+}
 const flag = (p) => p === 'urgent' ? '<span class="flag" title="Urgent">!!</span>' : p === 'high' ? '<span class="flag high" title="High priority">!</span>' : '';
 const TYPE_TAG = { design: ['Design', 'tag-design'], plain_text: ['Plain text', 'tag-plain'], sms: ['SMS', 'tag-sms'] };
 const kind = (t) => {
@@ -777,6 +857,12 @@ function autoScroll() {
     const dx = drag.px < r.left + edge ? -12 : drag.px > r.right - edge ? 12 : 0;
     if (dx || dy) { c.scrollBy(dx, dy); markSpot(drag, dropSpotAt(drag.px, drag.py, drag)); }
   }
+  const body = document.elementFromPoint(drag.px, drag.py)?.closest('.col')?.querySelector('.col-body');
+  if (body) {
+    const r = body.getBoundingClientRect();
+    const dy = drag.py < r.top + 44 ? -10 : drag.py > r.bottom - 44 ? 10 : 0;
+    if (dy) { body.scrollTop += dy; markSpot(drag, dropSpotAt(drag.px, drag.py, drag)); }
+  }
   requestAnimationFrame(autoScroll);
 }
 function startGhost(d) {
@@ -924,8 +1010,10 @@ async function restoreTasks(ids) {
 }
 async function deleteTasks(ids) {
   if (!confirm(`Delete ${ids.length} task${ids.length > 1 ? 's' : ''} for good? This cannot be undone. Archive keeps them instead.`)) return;
+  const images = ids.map((id) => getTask(id)?.cover_path).filter(Boolean);
   const { error } = await sb.from('tasks').delete().in('id', ids);
   if (error) { toast(errMsg(error), { error: true }); return; }
+  if (images.length) sb.storage.from('previews').remove(images);
   for (const id of ids) { S.tasks.delete(id); S.archived.delete(id); }
   S.sel.clear(); if (ids.includes(S.route.task)) closeTask(); render();
   toast(`${ids.length} task${ids.length > 1 ? 's' : ''} deleted`);
@@ -1240,11 +1328,13 @@ function boardView(list) {
     const items = list.filter((t) => t.status === s.key);
     S.groupIds.set(s.key, items.map((t) => t.id));
     return `<div class="col" data-col="${esc(s.key)}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span>${arranged(items) ? `<button class="gsel gsort" data-gsort="${esc(s.key)}">Sort by date</button>` : ''}</div>
-      <div class="col-body">${items.map((t) => `<div class="card" data-open="${t.id}" data-drag="${t.id}">
-        <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
+      <div class="col-body">${items.map((t) => { const cover = coverUrl(t.cover_path); return `<div class="card" data-open="${t.id}" data-drag="${t.id}">
+        ${t.cover_path ? `<div class="cover">${cover ? `<img src="${esc(cover)}" alt="Design preview" loading="lazy" draggable="false">` : ''}</div>` : ''}
         ${kind(t)}
-        <div class="meta">${S.route.page === 'brand' ? '' : `<span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>`}${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>` : ''}
-        ${avatars(t.assignees)}</div></div>`).join('')}${qaddRow('s:' + s.key)}</div></div>`;
+        <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
+        ${S.route.page === 'brand' ? '' : `<span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>`}
+        ${cardFoot(t)}</div>`; }).join('')}</div>
+      ${qaddRow('s:' + s.key)}</div>`;
   }).join('')}</div>`;
 }
 
@@ -1288,7 +1378,8 @@ function renderDrawer() {
       ${t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
       ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
       <button class="btn small ghost" data-act="closeTask">Close</button></div>
-    <div class="drawer-body">
+    <div class="drawer-cols">
+    <div class="drawer-body t-main">
       ${t.archived ? '<div class="banner" style="margin:0 0 14px">This task is archived. Restore it to bring it back to the lists.</div>' : ''}
       <h1 class="title-show">${esc(short)}</h1>
 
@@ -1297,7 +1388,7 @@ function renderDrawer() {
         ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
       </div>
 
-      <div class="quick-links top">${qlink(t.copy_doc_url, 'Copy doc')}${t.figma_url ? qlink(t.figma_url, 'Figma design') : qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}</div>
+      <div class="quick-links top">${qlink(t.copy_doc_url, 'Copy doc')}${t.figma_url ? qlink(t.figma_url, 'Figma design') : qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}<button class="qlink" data-act="pickCover">${ICON.image}${t.cover_path ? 'Replace preview' : 'Add design preview'}</button><input type="file" id="coverFile" accept="image/*" hidden></div>
 
       <div class="props">
         <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
@@ -1313,11 +1404,15 @@ function renderDrawer() {
       </div>
 
 
+      ${t.cover_path ? `<div class="section-title">Design preview <button class="btn small ghost" data-act="removeCover" data-id="${t.id}">Remove</button></div>
+        <div class="preview">${coverUrl(t.cover_path) ? `<a href="${esc(coverUrl(t.cover_path))}" target="_blank" rel="noopener" title="Open full size"><img src="${esc(coverUrl(t.cover_path))}" alt="Design preview"></a>` : '<span>Loading preview…</span>'}</div>` : ''}
+
       <div class="section-title">Brief &amp; copy <button class="btn small ghost" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
       ${wasEditing
         ? `<textarea class="input" data-field="description" data-keep="desc" placeholder="Brief, subject lines, copy, notes for the designer…">${esc(t.description)}</textarea>`
         : `<div class="doc">${renderDoc(t.description)}</div>`}
-      <div id="extras"></div>
+    </div>
+    <aside class="t-side" id="extras"></aside>
     </div>
   </div>`;
   for (const [f, v] of Object.entries(keepVals)) { const x = el.querySelector(`[data-field="${f}"]`); if (x) x.value = v; }
@@ -1349,13 +1444,16 @@ function renderDrawerExtras() {
     return `<div class="act">${esc(a.actor ? pname(a.actor) : 'Imported')} ${esc(what)} · ${esc(ago(a.created_at))}</div>`;
   };
   const ae = document.activeElement; const typing = ae && ae.id === 'cbody'; const caret = typing ? [ae.selectionStart, ae.selectionEnd] : null;
-  box.innerHTML = `<div class="section-title">Comments</div>
-    ${S.comments.map((c) => `<div class="comment"><span class="av">${esc(initials(pname(c.author)))}</span><div style="flex:1;min-width:0">
-      <div class="by"><b>${esc(pname(c.author))}</b><span>${esc(ago(c.created_at))}</span>
-      ${c.author === S.me.id || isAdmin() ? `<button data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div><div class="body">${linkify(c.body)}</div></div></div>`).join('')}
-    <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment…" required>${esc(draft)}</textarea><button class="btn primary" type="submit">Send</button></form>
-    <details class="history" ${S.histOpen ? 'open' : ''}><summary>History</summary>${S.activity.map(actLine).join('') || '<div class="act">Nothing yet.</div>'}</details>`;
-  box.querySelector('details.history').addEventListener('toggle', (ev) => { S.histOpen = ev.target.open; });
+  const feed = [...S.comments.map((c) => ({ at: c.created_at, c })), ...(S.showActivity ? S.activity.map((x) => ({ at: x.created_at, x })) : [])]
+    .sort((p, q) => String(q.at).localeCompare(String(p.at)));
+  box.innerHTML = `<div class="side-title"><b>${ICON.chat}Comments and activity</b><button class="btn small ghost" data-act="toggleActivity">${S.showActivity ? 'Hide history' : 'Show history'}</button></div>
+    <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment…" required rows="2">${esc(draft)}</textarea><button class="btn primary small" type="submit">Send</button></form>
+    ${feed.map(({ c, x }) => c
+      ? `<div class="comment"><span class="av tone" style="${avatarTone(pname(c.author))}">${esc(initials(pname(c.author)))}</span><div style="flex:1;min-width:0">
+          <div class="by"><b>${esc(pname(c.author))}</b><span title="${esc(new Date(c.created_at).toLocaleString())}">${esc(ago(c.created_at))}</span></div>
+          <div class="bubble body">${linkify(c.body)}</div>
+          ${c.author === S.me.id || isAdmin() ? `<button class="link-btn" data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div></div>`
+      : actLine(x)).join('') || '<div class="act">No comments yet.</div>'}`;
   if (typing) { const c = document.getElementById('cbody'); c.focus(); try { c.setSelectionRange(...caret); } catch {} }
 }
 function linkify(text) {
@@ -1601,6 +1699,9 @@ document.addEventListener('click', async (e) => {
       else if (act === 'archiveDone') { const ids = visibleTasks().filter(isDone).map((t) => t.id); if (ids.length && confirm(`Archive ${ids.length} done tasks? You can restore them from the Archived tab.`)) await archiveTasks(ids); }
       else if (act === 'clearFilters') { resetFilters(); render(); }
       else if (act === 'qaddCancel') { S.qadd = null; S.qaddDraft = ''; render(); }
+      else if (act === 'pickCover') { document.getElementById('coverFile')?.click(); }
+      else if (act === 'removeCover') { await removePreview(id); }
+      else if (act === 'toggleActivity') { S.showActivity = !S.showActivity; localStorage.setItem('pm.activity', S.showActivity ? '1' : ''); renderDrawerExtras(); }
       else if (act === 'delComment') {
         if (!confirm('Delete this comment?')) return;
         const { error } = await sb.from('comments').delete().eq('id', id);
@@ -1744,6 +1845,26 @@ document.addEventListener('submit', async (e) => {
   btn.disabled = false;
   if (error) { toast(errMsg(error), { error: true }); return; }
   ta.value = ''; S.cdraft = ''; loadTaskExtras(S.route.task);
+});
+
+// design preview: choose a file, paste a screenshot, or drop it onto the open task
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'coverFile' && e.target.files[0]) { setPreview(S.route.task, e.target.files[0]); e.target.value = ''; }
+});
+document.addEventListener('paste', (e) => {
+  if (!S.route.task) return;
+  const file = [...(e.clipboardData?.files || [])].find((f) => /^image\//.test(f.type));
+  if (file) { e.preventDefault(); setPreview(S.route.task, file); }
+});
+document.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+  const file = e.dataTransfer.files[0];
+  if (file && S.route.task) setPreview(S.route.task, file);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.id === 'cbody' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); document.getElementById('cform').requestSubmit(); }
 });
 
 async function retryDirty() {
