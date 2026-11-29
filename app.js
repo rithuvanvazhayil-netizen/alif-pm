@@ -627,7 +627,7 @@ async function loadDoneStats() {
 // ---- tools (Brands & links page, admin)
 function toolsBlock() {
   return `<div class="section-title" style="margin-top:44px">Tools <button class="btn small ghost" data-act="newTool">Add tool</button></div>
-    <p class="note" style="margin-top:-4px">Links shown in everyone's sidebar under Tools.</p>
+    <p class="note" style="margin-top:-4px">Everyone sees these under Tools. Ones marked admins only show under Only you.</p>
     <table class="table">${S.tools.map((t) => `<tr><td>${esc(t.name)}${t.admin_only ? ' <span class="badge">admins only</span>' : ''}</td><td style="color:var(--muted)">${esc(t.description || '')}</td>
       <td><a class="u" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener">open ↗</a></td>
       <td style="text-align:right"><button class="btn small ghost" data-act="editTool" data-id="${t.id}">Edit</button></td></tr>`).join('') || '<tr><td style="color:var(--muted)">No tools yet.</td></tr>'}</table>`;

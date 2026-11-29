@@ -476,3 +476,10 @@ body.selecting .toasts { bottom: 84px; }
 .subline:has(.sum) { scrollbar-width: none; }
 .subline:has(.sum)::-webkit-scrollbar { display: none; }
 @media (max-width: 900px) { .cadd { display: none; } .cnum { justify-content: center; } }
+
+/* board headings stay readable while scrolling */
+.col { max-height: none; }
+.col-body { overflow: visible; }
+.col-head { position: sticky; top: 0; z-index: 2; background: var(--soft); border-radius: 8px; margin: -10px -10px 6px; padding: 14px 16px 10px; }
+.board { padding-top: 0; margin-top: 18px; }
+.content:has(.board) { padding-top: 0; }
