@@ -572,8 +572,8 @@ function dashboardPage() {
     <div class="panels">
       <section class="panel"><h3>Where work is</h3><p class="panel-sub">Open tasks by status</p>${bars(statusRows, sMax)}</section>
       <section class="panel"><h3>Finished per week</h3><p class="panel-sub">Tasks moved to Complete</p>${columns}</section>
-      <section class="panel"><h3>Workload</h3><p class="panel-sub">Open tasks per person</p>${bars(personRows, pMax)}</section>
-      <section class="panel"><h3>Brands</h3><p class="panel-sub">Open tasks per brand</p>${bars(brandRows, bMax)}</section>
+      <section class="panel"><h3>Workload</h3><p class="panel-sub">Open tasks per person · <span class="key-late"></span> overdue part</p>${bars(personRows, pMax)}</section>
+      <section class="panel"><h3>Brands</h3><p class="panel-sub">Open tasks per brand · <span class="key-late"></span> overdue part</p>${bars(brandRows, bMax)}</section>
     </div>
   </div>`;
 }
@@ -817,7 +817,7 @@ function boardView(list) {
     return `<div class="col" data-col="${s.key}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span></div>
       <div class="col-body">${items.map((t) => `<div class="card" data-open="${t.id}" data-drag="${t.id}">
         <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
-        <div class="meta"><span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>` : ''}
+        <div class="meta">${S.route.page === 'brand' ? '' : `<span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>`}${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>` : ''}
         ${avatars(t.assignees)}</div></div>`).join('')}</div></div>`;
   }).join('')}</div>`;
 }
