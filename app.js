@@ -224,7 +224,7 @@ async function setStatus(id, status) {
   const t = S.tasks.get(id); if (!t || t.status === status) return;
   const prev = t.status;
   if (await updateTask(id, { status })) {
-    toast(`${t.title.slice(0, 40)} → ${statusOf(status).label}`, { undo: () => updateTask(id, { status: prev }) });
+    toast(`${cleanTitle(t).slice(0, 48)} → ${statusOf(status).label}`, { undo: () => updateTask(id, { status: prev }) });
   }
 }
 
