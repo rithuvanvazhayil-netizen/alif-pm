@@ -37,7 +37,6 @@ const initials = (n) => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(
 const isAdmin = () => S.me?.role === 'admin' && S.me?.active;
 const PRIORITIES = [['urgent', 'Urgent', '#e5484d'], ['high', 'High', '#f5a524'], ['normal', 'Normal', '#3e63dd'], ['low', 'Low', '#8a8f98']];
 const prioOf = (k) => PRIORITIES.find((p) => p[0] === k);
-const prioTag = (k) => { const p = prioOf(k); return p ? `<span class="type" style="color:${p[2]};border-color:${p[2]}55">${p[1]}</span>` : ''; };
 const fmtDue = (iso) => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
 const doneKeys = () => new Set(S.statuses.filter((s) => s.is_done).map((s) => s.key));
 const isDone = (t) => doneKeys().has(t.status);
@@ -384,28 +383,122 @@ function render() {
   }
 }
 
+// ---- small icons
+const ICON = {
+  notion: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2" width="11" height="12" rx="2"/><path d="M5.5 5.5v5M5.5 5.5l5 5M10.5 5.5v5"/></svg>',
+  ext: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 3H3.5A1.5 1.5 0 0 0 2 4.5v8A1.5 1.5 0 0 0 3.5 14h8a1.5 1.5 0 0 0 1.5-1.5V10M9 2h5v5M14 2 7 9"/></svg>',
+  search: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>',
+};
+
+// ---- readable titles: drop the brand, send date and type that are shown elsewhere
+const MONTHS_RE = '(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*';
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const squash = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+function sentence(s) {
+  const letters = s.replace(/[^A-Za-z]/g, '');
+  if (letters.length < 5 || letters !== letters.toUpperCase()) return s;
+  return s.toLowerCase().replace(/(^\s*[a-z])|([.!?]\s+[a-z])/g, (m) => m.toUpperCase()).replace(/\bi\b/g, 'I');
+}
+function cleanTitle(t) {
+  let s = t.title || '';
+  const b = brandOf(t.brand_id)?.name || '';
+  s = s.replace(/\(\s*send\s+on[^)]*\)/ig, ' ');
+  // "Brand | ..." or "Brand // ..." prefix, also spelling variants like "SoulBrew", "Verano Auto"
+  const m = s.match(/^\s*([^|/]{2,40}?)\s*(\||\/\/)\s*/);
+  if (m && b && (squash(m[1]).startsWith(squash(b).slice(0, 5)) || squash(b).startsWith(squash(m[1]).slice(0, 5)))) s = s.slice(m[0].length);
+  if (b) s = s.replace(new RegExp('^\\s*' + reEsc(b) + '\\s*[|:\\-–]\\s*', 'i'), '');
+  s = s.replace(new RegExp('\\[' + MONTHS_RE + '\\]\\s*\\d{0,2}\\s*(//)?', 'ig'), ' ');
+  s = s.replace(/\b(CAMPAIGN|DESIGN|PLAIN[\s-]?TEXT|SMS|EMAIL)\s*\/\//ig, ' ');
+  s = s.replace(/\bFLOW\s*\/\/\s*/ig, 'FLOW: ');
+  s = s.replace(/^\s*tab\s*\d+\s+for\s+[^|·]{2,40}[|·]\s*/i, '');
+  s = s.replace(/\s*\/\/\s*/g, ' · ').replace(/\s*\|\s*/g, ' · ');
+  s = s.replace(/^[\s·:|-]+|[\s·:|-]+$/g, '').replace(/\s{2,}/g, ' ');
+  s = s.replace(/^(design(ed)? email|plain[\s-]?text( email)?|sms|campaign)\s*·\s*/i, '');
+  s = s.replace(/^((mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?((\d{1,2}\s+[a-z]{3,9})|([a-z]{3,9}\s+\d{1,2}))\s*·\s*/i, '');
+  s = s.replace(/^(design(ed)? email|plain[\s-]?text( email)?|sms)\s*·\s*/i, '');
+  s = sentence(s).replace(/^flow: /i, 'Flow: ');
+  return s || t.title;
+}
+
+// ---- ClickUp markdown -> clean, safe HTML
+function linkLabel(url, text) {
+  const u = url.toLowerCase();
+  const plain = !text || /^https?:\/\//i.test(text) || text.replace(/\\/g, '') === url;
+  if (!plain) return text;
+  if (u.includes('figma.com')) return 'Figma';
+  if (u.includes('docs.google.com/document')) return 'Google Doc';
+  if (u.includes('docs.google.com/spreadsheets')) return 'Google Sheet';
+  if (u.includes('drive.google.com')) return 'Google Drive';
+  if (u.includes('notion.')) return 'Notion';
+  if (u.includes('klaviyo.com')) return 'Klaviyo';
+  if (u.includes('loom.com')) return 'Loom video';
+  try { const x = new URL(url); const p = x.pathname.replace(/\/$/, ''); return x.hostname.replace(/^www\./, '') + (p.length > 1 ? (p.length > 28 ? p.slice(0, 26) + '…' : p) : ''); } catch { return url; }
+}
+function renderDoc(md) {
+  if (!String(md || '').trim()) return '<p class="empty-doc">No details yet. Click Edit to add the brief, copy and notes.</p>';
+  const links = [];
+  const hold = (url, text) => { const s = safeUrl(url); if (!s) return text || url; links.push([s, linkLabel(s, text)]); return `\u0000${links.length - 1}\u0000`; };
+  let s = String(md).replace(/\r/g, '');
+  s = s.replace(/\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, text, url) => hold(url, text.replace(/\\(.)/g, '$1')));
+  s = s.replace(/https?:\/\/[^\s<>()"'\u0000]+/g, (u) => { const tail = (u.match(/[.,;:!?]+$/) || [''])[0]; return hold(u.slice(0, u.length - tail.length)) + tail; });
+  s = s.replace(/\\([\\`*_{}\[\]()#+\-.!|~>])/g, '$1');
+  s = esc(s);
+  const out = []; let para = []; let list = [];
+  const flushP = () => { if (para.length) { out.push(`<p>${para.join('<br>')}</p>`); para = []; } };
+  const flushL = () => { if (list.length) { out.push(`<ul>${list.map((x) => `<li>${x}</li>`).join('')}</ul>`); list = []; } };
+  const inline = (x) => x.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|\s)_([^_]+)_(?=\s|$)/g, '$1<em>$2</em>');
+  for (const raw of s.split('\n')) {
+    const line = raw.trim();
+    if (!line) { flushP(); flushL(); continue; }
+    if (/^(-{3,}|\*{3,})$/.test(line)) { flushP(); flushL(); out.push('<hr>'); continue; }
+    const fold = line.match(/^\**-{2,}\s*(.*?)\s*-{2,}\**$/);
+    if (fold) { flushP(); flushL(); out.push('<hr>' + (fold[1] ? `<span class="label">${fold[1]}</span>` : '')); continue; }
+    const h = line.match(/^#{1,6}\s+(.*)$/);
+    if (h) { flushP(); flushL(); out.push(`<h3>${inline(h[1])}</h3>`); continue; }
+    const li = line.match(/^(?:[-•]\s*|\*\s+|\d+[.)]\s+)(?:\[[ xX]\]\s*)?(\S.*)$/);
+    if (li) { flushP(); list.push(inline(li[1])); continue; }
+    flushL();
+    const lab = line.match(/^\*\*([^*]{1,60})\*\*:?$/);
+    if (lab) { flushP(); out.push(`<span class="label">${lab[1]}</span>`); continue; }
+    para.push(inline(line));
+  }
+  flushP(); flushL();
+  return out.join('').replace(/\u0000(\d+)\u0000/g, (_, i) => { const [u, l] = links[+i]; return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(l)} ↗</a>`; });
+}
+
+function dot(t, clickable = true) {
+  const s = statusOf(t.status);
+  const flow = flowFor(t); const i = flow.findIndex((x) => x.key === t.status);
+  const cls = s.is_done ? 'full' : i > 0 ? 'half' : '';
+  const tag = clickable ? 'button' : 'span';
+  return `<${tag} class="dot ${cls}" style="--c:${esc(s.color)}" title="${esc(s.label)}${clickable ? ' (click to change)' : ''}" ${clickable ? `data-act="statusMenu" data-id="${t.id}"` : ''}></${tag}>`;
+}
+const avatars = (ids) => `<span class="avatars">${ids.slice(0, 2).map((id) => `<span class="av" title="${esc(pname(id))}">${esc(initials(pname(id)))}</span>`).join('')}${ids.length > 2 ? `<span class="av">+${ids.length - 2}</span>` : ''}</span>`;
+const flag = (p) => p === 'urgent' ? '<span class="flag" title="Urgent">!!</span>' : p === 'high' ? '<span class="flag high" title="High priority">!</span>' : '';
+const kind = (t) => t.type === 'plain_text' ? '<span class="kind">Plain text</span>' : t.type === 'sms' ? '<span class="kind">SMS</span>' : '';
+
 function renderSide() {
   const r = S.route; const uid = S.me.id;
   const open = [...S.tasks.values()].filter((t) => !isDone(t));
   const count = (fn) => open.filter(fn).length || '';
-  const today0 = addDays(dayStart(new Date()), 2);
-  const nav = (hash, label, n, on) => `<a class="nav-item ${on ? 'on' : ''}" href="${hash}"><span class="name">${label}</span><span class="count">${n}</span></a>`;
+  const soon = addDays(dayStart(new Date()), 2);
+  const nav = (hash, label, n, on) => `<div class="nav-row ${on ? 'on' : ''}"><a class="nav-item" href="${hash}"><span class="name">${label}</span><span class="count">${n}</span></a></div>`;
   const brands = S.brands.filter((b) => !b.archived);
   document.getElementById('side').innerHTML = `
     <div class="side-head"><span class="logo">A</span>${esc(APP_NAME)}</div>
     <div class="side-scroll">
     <nav>
-      ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < today0; }), r.page === 'today')}
+      ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today')}
       ${nav('#/mine', 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine')}
-      ${nav('#/all', 'All brands', open.length || '', r.page === 'all')}
+      ${nav('#/all', 'All tasks', open.length || '', r.page === 'all')}
     </nav>
     <div class="nav-label"><span>Brands</span>${isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : ''}</div>
     <nav>
       ${brands.map((b) => {
         const nu = safeUrl(b.notion_url);
-        return `<div style="display:flex;align-items:center;gap:2px">
-          <a class="nav-item ${r.page === 'brand' && r.id === b.id ? 'on' : ''}" style="flex:1;min-width:0" href="#/brand/${b.id}"><span class="name">${esc(b.name)}</span><span class="count">${count((t) => t.brand_id === b.id)}</span></a>
-          ${nu ? `<a class="notion-dot" href="${esc(nu)}" target="_blank" rel="noopener" title="${esc(b.name)} brain in Notion">N</a>` : `<span class="notion-dot missing" title="No Notion link yet">N</span>`}
+        return `<div class="nav-row ${r.page === 'brand' && r.id === b.id ? 'on' : ''}">
+          <a class="nav-item" href="#/brand/${b.id}"><span class="name">${esc(b.name)}</span><span class="count">${count((t) => t.brand_id === b.id)}</span></a>
+          ${nu ? `<a class="notion-link" href="${esc(nu)}" target="_blank" rel="noopener" title="Open ${esc(b.name)} in Notion">${ICON.notion}</a>` : ''}
         </div>`;
       }).join('')}
     </nav>
@@ -414,27 +507,26 @@ function renderSide() {
       ${nav('#/team', 'Team', S.profiles.filter((p) => !p.active).length ? `${S.profiles.filter((p) => !p.active).length} waiting` : '', r.page === 'team')}
     </nav>` : ''}
     </div>
-    <div class="side-foot"><span class="av">${esc(initials(S.me.name))}</span><span class="who" data-act="profile" style="cursor:pointer" title="Your profile">${esc(S.me.name)}</span>
-      <button data-act="signout" title="Sign out">Sign out</button></div>`;
+    <div class="side-foot"><span class="av" style="margin:0">${esc(initials(S.me.name))}</span><span class="who" data-act="profile" title="Your profile">${esc(S.me.name)}</span>
+      <button data-act="signout">Sign out</button></div>`;
 }
 
 function filterBar(showBrand) {
   const f = S.f; const r = S.route;
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
   const active = S.profiles.filter((p) => p.active);
-  return `<div class="filters">
-    <input class="input search" placeholder="Search tasks" value="${esc(f.q)}" data-f="q" data-keep="search">
-    <select class="input" data-f="status">${opt('open', 'Open tasks', f.status)}${opt('all', 'All statuses', f.status)}
-      ${S.statuses.map((s) => opt(s.key, s.label, f.status)).join('')}</select>
-    <select class="input" data-f="type">${opt('', 'All types', f.type)}${S.types.map((t) => opt(t.key, t.label, f.type)).join('')}</select>
-    <select class="input" data-f="who">${opt('', 'Anyone', f.who)}${opt(S.me.id, 'Me', f.who)}${opt('none', 'Unassigned', f.who)}
-      ${active.filter((p) => p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>
-    ${showBrand ? `<select class="input" data-f="brand">${opt('', 'All brands', f.brand)}${S.brands.filter((b) => !b.archived).map((b) => opt(b.id, b.name, f.brand)).join('')}</select>` : ''}
-    ${r.page !== 'today' ? `<select class="input" data-f="when">${opt('', 'Any date', f.when)}${opt('overdue', 'Overdue', f.when)}${opt('today', 'Today', f.when)}
-      ${opt('tomorrow', 'Tomorrow', f.when)}${opt('week', 'Next 7 days', f.when)}${opt('none', 'No send date', f.when)}</select>` : ''}
-    <span class="spacer" style="flex:1"></span>
-    ${r.page !== 'today' ? `<span class="seg">${['date', 'status'].map((g) => `<button data-group="${g}" class="${S.group === g ? 'on' : ''}">By ${g}</button>`).join('')}</span>` : ''}
-    <span class="seg">${['list', 'board'].map((v) => `<button data-view="${v}" class="${S.view === v ? 'on' : ''}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</span>
+  const doneSet = doneKeys();
+  const tab = (v, l) => `<button data-f-tab="${v}" class="${(v === 'done' ? doneSet.has(f.status) : f.status === v) ? 'on' : ''}">${l}</button>`;
+  return `<div class="toolbar">
+    <label class="search">${ICON.search}<input placeholder="Search" value="${esc(f.q)}" data-f="q" data-keep="search"></label>
+    ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}</span><span class="sep"></span>` : ''}
+    ${r.page !== 'mine' ? `<select class="ghost-select ${f.who ? 'set' : ''}" data-f="who">${opt('', 'Anyone', f.who)}${opt(S.me.id, 'Me', f.who)}${opt('none', 'Unassigned', f.who)}
+      ${active.filter((p) => p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>` : ''}
+    ${showBrand ? `<select class="ghost-select ${f.brand ? 'set' : ''}" data-f="brand">${opt('', 'All brands', f.brand)}${S.brands.filter((b) => !b.archived).map((b) => opt(b.id, b.name, f.brand)).join('')}</select>` : ''}
+    <select class="ghost-select ${f.type ? 'set' : ''}" data-f="type">${opt('', 'All types', f.type)}${S.types.map((t) => opt(t.key, t.label, f.type)).join('')}</select>
+    <span style="flex:1"></span>
+    ${r.page !== 'today' ? `<span class="tabs">${['date', 'status'].map((g) => `<button data-group="${g}" class="${S.group === g ? 'on' : ''}">By ${g}</button>`).join('')}</span><span class="sep"></span>` : ''}
+    <span class="tabs">${['list', 'board'].map((v) => `<button data-view="${v}" class="${S.view === v ? 'on' : ''}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</span>
   </div>`;
 }
 
@@ -446,63 +538,68 @@ function renderMain() {
     top.innerHTML = `<div class="topbar">${menu}<h2>Brands &amp; links</h2><span class="spacer"></span><button class="btn primary" data-act="newBrand">Add brand</button></div>`;
     content.innerHTML = brandsPage(); return;
   }
-  let title = 'Due soon: overdue, today & tomorrow'; let links = '';
-  if (r.page === 'all') title = 'All brands';
-  if (r.page === 'mine') title = 'My tasks';
+  let title = 'Due soon'; let sub = '<span>Overdue, today and tomorrow</span>';
+  if (r.page === 'all') { title = 'All tasks'; sub = ''; }
+  if (r.page === 'mine') { title = 'My tasks'; sub = ''; }
   if (r.page === 'brand') {
     const b = brandOf(r.id);
     if (!b) { top.innerHTML = `<div class="topbar">${menu}<h2>Brand not found</h2></div>`; content.innerHTML = ''; return; }
     title = b.name;
-    const chip = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="chip-link ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${label} ↗</a>` : (strong ? `<span class="chip-link missing">No Notion link yet${isAdmin() ? ' · add it in Brands &amp; links' : ''}</span>` : ''); };
-    links = `<div class="brand-links">${chip(b.notion_url, 'Brand brain (Notion)', true)}${chip(b.figma_url, 'Figma')}${chip(b.klaviyo_url, 'Klaviyo')}${chip(b.calendar_url, 'Calendar')}
-      ${isAdmin() ? `<button class="btn small" data-act="editBrand" data-id="${b.id}">Edit brand</button>` : ''}</div>
-      ${b.notes ? `<div style="padding:0 20px 8px;color:var(--muted);font-size:13px;white-space:pre-wrap">${esc(b.notes)}</div>` : ''}`;
+    const ext = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="ext ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${strong ? ICON.notion : ''}${label} ↗</a>` : ''; };
+    sub = `${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${ext(b.figma_url, 'Figma')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
+      ${isAdmin() ? `<a href="#" class="ext" data-act="editBrand" data-id="${b.id}">Edit links</a>` : ''}`;
   }
   top.innerHTML = `<div class="topbar">${menu}<h2>${esc(title)}</h2><span class="spacer"></span>
-    <button class="btn primary" data-act="newTask">New task</button></div>${links}${filterBar(r.page !== 'brand')}`;
+    <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${filterBar(r.page !== 'brand')}`;
   const list = visibleTasks();
-  const showOlder = !S.olderDoneLoaded && (S.f.status === 'all' || doneKeys().has(S.f.status)) && r.page !== 'today';
-  const older = showOlder ? `<div style="text-align:center;margin-top:10px"><button class="btn small" data-act="older">Load completed tasks older than ${DONE_WINDOW_DAYS} days</button></div>` : '';
-  if (!list.length) { content.innerHTML = `<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow. 🎉' : 'No tasks match.'}</div>${older}`; return; }
+  const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && r.page !== 'today';
+  const older = showOlder ? `<div style="text-align:center;margin-top:24px"><button class="btn small ghost" data-act="older">Show tasks completed more than ${DONE_WINDOW_DAYS} days ago</button></div>` : '';
+  if (!list.length) { content.innerHTML = `<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : 'No tasks here.'}</div>${older}`; return; }
   content.innerHTML = (S.view === 'board' ? boardView(list) : listView(list)) + older;
 }
 
-function pill(t, clickable = true) {
-  const s = statusOf(t.status);
-  const tag = clickable ? 'button' : 'span';
-  return `<${tag} class="pill" ${clickable ? `data-act="statusMenu" data-id="${t.id}"` : ''} style="color:${esc(s.color)};border-color:${esc(s.color)}33;background:${esc(s.color)}12"><i style="background:${esc(s.color)}"></i>${esc(s.label)}</${tag}>`;
+const collapsed = new Set(JSON.parse(localStorage.getItem('pm.collapsed') || '[]'));
+function isClosed(key) {
+  const k = S.route.page + ':' + key;
+  if (collapsed.has(k)) return true;
+  return key === '!late' && S.route.page === 'all' && !collapsed.has('open:' + k);
 }
-const avatars = (ids) => `<span class="avatars">${ids.slice(0, 3).map((id) => `<span class="av" title="${esc(pname(id))}">${esc(initials(pname(id)))}</span>`).join('')}${ids.length > 3 ? `<span class="av">+${ids.length - 3}</span>` : ''}</span>`;
-function linkIcons(t) {
-  const b = brandOf(t.brand_id);
-  const one = (u, l, title) => { const s = safeUrl(u); return s ? `<a class="lk" href="${esc(s)}" target="_blank" rel="noopener" title="${title}">${l}</a>` : `<span class="lk off">${l}</span>`; };
-  return `<span class="links">${one(b?.notion_url, 'N', 'Brand brain (Notion)')}${one(t.copy_doc_url, 'D', 'Copy doc')}${one(t.figma_url, 'F', 'Figma')}</span>`;
+function toggleGroup(key) {
+  const k = S.route.page + ':' + key;
+  const closedNow = isClosed(key);
+  collapsed.delete(k); collapsed.delete('open:' + k);
+  if (!closedNow) collapsed.add(k); else if (key === '!late') collapsed.add('open:' + k);
+  localStorage.setItem('pm.collapsed', JSON.stringify([...collapsed]));
+  render();
 }
 
 function listView(list) {
-  return groupTasks(list).map((g) => `<div class="group">
-    <div class="group-head ${g.cls || ''}">${g.color ? `<i style="width:8px;height:8px;border-radius:50%;background:${esc(g.color)}"></i>` : ''}${esc(g.label)} <span class="n">${g.items.length}</span></div>
+  const showBrand = S.route.page !== 'brand';
+  return groupTasks(list).map((g) => `<div class="group ${isClosed(g.key) ? 'closed' : ''}">
+    <div class="group-head ${g.cls || ''}" data-toggle="${esc(g.key)}"><span class="chev">▾</span>${esc(g.label)} <span class="n">${g.items.length}</span></div>
     <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''}" data-open="${t.id}">
-      <div>${pill(t)}</div>
-      <div class="title" title="${esc(t.title)}">${esc(t.title)}</div>
-      <div class="muted hide-sm">${esc(brandOf(t.brand_id)?.name || '')}</div>
-      <div class="hide-sm" style="display:flex;gap:4px;overflow:hidden">${prioTag(t.priority)}<span class="type">${esc(typeOf(t.type).label)}</span></div>
-      <div class="muted ${isLate(t) ? 'late' : ''}" title="${t.due_at ? 'Work due ' + esc(fmtDue(t.due_at)) : ''}">${esc(fmtSend(t, true)) || (t.due_at ? 'Due ' + esc(fmtDue(t.due_at)) : '')}</div>
-      <div class="hide-sm">${avatars(t.assignees)}</div>
-      <div class="hide-sm">${linkIcons(t)}</div>
+      ${dot(t)}
+      <span class="title" title="${esc(t.title)}">${esc(cleanTitle(t))}</span>
+      ${kind(t)}${flag(t.priority)}
+      <span class="meta">
+        ${showBrand ? `<span class="brand">${esc(brandOf(t.brand_id)?.name || '')}</span>` : ''}
+        <span class="when ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true)) || (t.due_at ? 'Due ' + esc(fmtDue(t.due_at)) : '')}</span>
+        <span class="who">${avatars(t.assignees)}</span>
+      </span>
     </div>`).join('')}</div></div>`).join('');
 }
 
 function boardView(list) {
+  const doneSet = doneKeys();
   const cols = [...S.statuses].sort((a, b) => a.position - b.position)
-    .filter((s) => S.f.status === 'all' || S.f.status === s.key || (S.f.status === 'open' && !s.is_done));
+    .filter((s) => S.f.status === 'all' || S.f.status === s.key || (S.f.status === 'open' && !s.is_done) || (doneSet.has(S.f.status) && s.is_done));
   return `<div class="board">${cols.map((s) => {
     const items = list.filter((t) => t.status === s.key);
-    return `<div class="col" data-col="${s.key}"><div class="col-head"><i style="width:8px;height:8px;border-radius:50%;background:${esc(s.color)}"></i>${esc(s.label)} <span class="n">${items.length}</span></div>
+    return `<div class="col" data-col="${s.key}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span></div>
       <div class="col-body">${items.map((t) => `<div class="card" draggable="true" data-open="${t.id}" data-drag="${t.id}">
-        <div class="t">${esc(t.title)}</div>
-        <div class="meta"><span>${esc(brandOf(t.brand_id)?.name || '')}</span>${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}" style="${isLate(t) ? 'color:var(--danger)' : ''}">· ${esc(fmtSend(t, true))}</span>` : ''}
-        ${prioTag(t.priority)}<span class="type">${esc(typeOf(t.type).label)}</span>${avatars(t.assignees)}</div></div>`).join('')}</div></div>`;
+        <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
+        <div class="meta"><span>${esc(brandOf(t.brand_id)?.name || '')}</span>${t.send_at ? `<span class="${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>` : ''}
+        ${avatars(t.assignees)}</div></div>`).join('')}</div></div>`;
   }).join('')}</div>`;
 }
 
@@ -513,53 +610,58 @@ function renderDrawer() {
   if (!id) { el.innerHTML = ''; el.dataset.task = ''; return; }
   const t = S.tasks.get(id);
   if (!t) {
-    el.innerHTML = `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="saved"></span><button class="btn small" data-act="closeTask">Close</button></div>
-      <div class="drawer-body"><p class="empty">Loading task…</p></div></div>`;
+    el.innerHTML = `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb"></span><button class="btn small ghost" data-act="closeTask">Close</button></div>
+      <div class="drawer-body"><p class="empty">Loading…</p></div></div>`;
     fetchSingle(id);
     return;
   }
-  // Keep whatever the user is typing: never overwrite a focused field or one with an unsaved edit.
   const keepVals = {};
   if (el.dataset.task === id) el.querySelectorAll('[data-field]').forEach((x) => {
     if (x === document.activeElement || pending.has(id + ':' + x.dataset.field)) keepVals[x.dataset.field] = x.value;
   });
+  const wasEditing = el.dataset.task === id && S.editDesc;
+  if (el.dataset.task !== id) S.editDesc = false;
   el.dataset.task = id;
-  const b = brandOf(t.brand_id); const flow = flowFor(t); const next = nextStatus(t);
+  const b = brandOf(t.brand_id); const next = nextStatus(t); const st = statusOf(t.status);
   const inp = toInputs(t);
-  const active = S.profiles.filter((p) => p.active || t.assignees.includes(p.id));
-  const link = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="chip-link ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${label} ↗</a>` : ''; };
+  const team = S.profiles.filter((p) => p.active || t.assignees.includes(p.id));
+  const qlink = (u, label, icon) => { const s = safeUrl(u); return s ? `<a class="qlink" href="${esc(s)}" target="_blank" rel="noopener">${icon || ''}${label}<span style="color:var(--faint)">↗</span></a>` : ''; };
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
+  const short = cleanTitle(t);
   el.innerHTML = `<div class="drawer-bg" data-act="closeTask"></div>
   <div class="drawer" role="dialog" aria-label="Task">
-    <div class="drawer-head"><span class="saved" id="saved"></span>
-      <button class="btn small" data-act="copyLink" data-id="${t.id}">Copy link</button>
-      ${isAdmin() ? `<button class="btn small danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : `<button class="btn small" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
-      <button class="btn small" data-act="closeTask">Close</button></div>
+    <div class="drawer-head">
+      <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
+      <button class="btn small ghost" data-act="copyLink" data-id="${t.id}">Copy link</button>
+      ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
+      <button class="btn small ghost" data-act="closeTask">Close</button></div>
     <div class="drawer-body">
-      <div style="font-size:12.5px;color:var(--muted);margin-bottom:2px"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a></div>
       <textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea>
-      <div class="links-row">${link(b?.notion_url, 'Brand brain (Notion)', true)}${link(t.copy_doc_url, 'Copy doc')}${link(t.figma_url, 'Figma')}${link(b?.klaviyo_url, 'Klaviyo')}${link(t.clickup_url, 'Old ClickUp task')}</div>
-      <div class="steps">
-        ${flow.map((s) => `<button class="step ${s.key === t.status ? 'on' : ''}" data-act="setStatus" data-id="${t.id}" data-status="${s.key}" style="${s.key === t.status ? `color:${esc(s.color)}` : ''}"><i style="background:${esc(s.color)}"></i>${esc(s.label)}</button>`).join('')}
-        ${!flow.some((s) => s.key === t.status) ? `<span class="step on" style="color:${esc(statusOf(t.status).color)}"><i style="background:${esc(statusOf(t.status).color)}"></i>${esc(statusOf(t.status).label)}</span>` : ''}
-        ${next ? `<button class="btn primary small next-btn" data-act="setStatus" data-id="${t.id}" data-status="${next}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
+      ${short !== t.title ? `<div class="full-title">Shown in lists as “${esc(short)}”</div>` : ''}
+
+      <div class="next-row">
+        <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}</button>
+        ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${next}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
       </div>
-      <div class="grid2">
-        <label class="field"><span>Brand</span><select class="input" data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => `<option value="${x.id}" ${x.id === t.brand_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
-        <label class="field"><span>Type</span><select class="input" data-field="type">${S.types.map((x) => `<option value="${x.key}" ${x.key === t.type ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
-        <label class="field"><span>Send date</span><input class="input" type="date" data-field="send_date" value="${inp.date}"></label>
-        <label class="field"><span>Send time (optional)</span><input class="input" type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></label>
-        <label class="field"><span>Copy doc link</span><input class="input" data-field="copy_doc_url" data-keep="copy" placeholder="https://docs.google.com/…" value="${esc(t.copy_doc_url || '')}"></label>
-        <label class="field"><span>Figma link</span><input class="input" data-field="figma_url" data-keep="figma" placeholder="https://www.figma.com/…" value="${esc(t.figma_url || '')}"></label>
-        <label class="field"><span>Priority</span><select class="input" data-field="priority"><option value="">None</option>${PRIORITIES.map((p) => `<option value="${p[0]}" ${t.priority === p[0] ? 'selected' : ''}>${p[1]}</option>`).join('')}</select></label>
-        <label class="field"><span>Work due date (deadline for the task)</span><input class="input" type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></label>
+
+      <div class="props">
+        <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
+        <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
+        <div class="k">Type</div><div class="v"><select data-field="type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select></div>
+        <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
+        <div class="k">Work due</div><div class="v"><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
+        <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
+        <div class="k">Copy doc</div><div class="v"><input class="link" data-field="copy_doc_url" data-keep="copy" placeholder="Paste a Google Doc link" value="${esc(t.copy_doc_url || '')}"></div>
+        <div class="k">Figma</div><div class="v"><input class="link" data-field="figma_url" data-keep="figma" placeholder="Paste a Figma link" value="${esc(t.figma_url || '')}"></div>
       </div>
-      <div class="field"><span style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:500">Assigned to</span>
-        <div class="assignee-box">${active.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}>${esc(p.name)}</label>`).join('') || '<span class="muted">No team members yet</span>'}</div></div>
-      <div class="section-title">Details, copy &amp; notes</div>
-      <textarea class="input" data-field="description" data-keep="desc" rows="10" placeholder="Brief, subject lines, copy, notes for the designer…">${esc(t.description)}</textarea>
-      <div class="found-links">${urlsIn(t.description).map((u) => { const s = safeUrl(u); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener">${esc(u.replace(/^https?:\/\/(www\.)?/, ''))}</a>` : ''; }).join('')}</div>
+
+      <div class="quick-links">${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(t.copy_doc_url, 'Copy doc')}${qlink(t.figma_url, 'Figma')}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}</div>
+
+      <div class="section-title">Brief &amp; copy <button class="btn small ghost" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
+      ${wasEditing
+        ? `<textarea class="input" data-field="description" data-keep="desc" placeholder="Brief, subject lines, copy, notes for the designer…">${esc(t.description)}</textarea>`
+        : `<div class="doc">${renderDoc(t.description)}</div>`}
       <div id="extras"></div>
-      <div style="color:var(--faint);font-size:12px;margin-top:18px">Created ${esc(ago(t.created_at))}${t.created_by ? ' by ' + esc(pname(t.created_by)) : ''} · updated ${esc(ago(t.updated_at))}${t.clickup_id ? ' · imported from ClickUp' : ''}</div>
     </div>
   </div>`;
   for (const [f, v] of Object.entries(keepVals)) { const x = el.querySelector(`[data-field="${f}"]`); if (x) x.value = v; }
@@ -580,16 +682,17 @@ function renderDrawerExtras() {
   const actLine = (a) => {
     let what = a.kind;
     if (a.kind === 'created') what = 'created this task';
-    if (a.kind === 'status') what = `moved ${statusOf(a.detail.from).label} → ${statusOf(a.detail.to).label}`;
-    if (a.kind === 'assignees') what = `set assignees: ${(a.detail.to || []).map(pname).join(', ') || 'nobody'}`;
-    if (a.kind === 'send_at') what = a.detail.to ? `changed send date to ${new Date(a.detail.to).toLocaleString()}` : 'removed the send date';
-    return `<div class="act">${esc(a.actor ? pname(a.actor) : 'System')} ${esc(what)} · ${esc(ago(a.created_at))}</div>`;
+    if (a.kind === 'status') what = `moved it from ${statusOf(a.detail.from).label} to ${statusOf(a.detail.to).label}`;
+    if (a.kind === 'assignees') what = `assigned ${(a.detail.to || []).map(pname).join(', ') || 'nobody'}`;
+    if (a.kind === 'send_at') what = a.detail.to ? `set the send date to ${new Date(a.detail.to).toLocaleString()}` : 'removed the send date';
+    return `<div class="act">${esc(a.actor ? pname(a.actor) : 'Imported')} ${esc(what)} · ${esc(ago(a.created_at))}</div>`;
   };
   box.innerHTML = `<div class="section-title">Comments</div>
-    ${S.comments.map((c) => `<div class="comment"><div class="by"><b>${esc(pname(c.author))}</b><span>${esc(ago(c.created_at))}</span>
-      ${c.author === S.me.id || isAdmin() ? `<button data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div><div class="body">${linkify(c.body)}</div></div>`).join('') || '<div class="act">No comments yet.</div>'}
+    ${S.comments.map((c) => `<div class="comment"><span class="av">${esc(initials(pname(c.author)))}</span><div style="flex:1;min-width:0">
+      <div class="by"><b>${esc(pname(c.author))}</b><span>${esc(ago(c.created_at))}</span>
+      ${c.author === S.me.id || isAdmin() ? `<button data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div><div class="body">${linkify(c.body)}</div></div></div>`).join('')}
     <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment…" required>${esc(draft)}</textarea><button class="btn primary" type="submit">Send</button></form>
-    <div class="section-title">History</div>${S.activity.map(actLine).join('') || '<div class="act">—</div>'}`;
+    <details class="history"><summary>History</summary>${S.activity.map(actLine).join('') || '<div class="act">Nothing yet.</div>'}</details>`;
 }
 function linkify(text) {
   return esc(text).replace(/https?:\/\/[^\s<>()"']+/g, (u) => { const s = safeUrl(u.replace(/&amp;/g, '&')); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener">${u}</a>` : u; });
@@ -780,16 +883,14 @@ function statusMenu(btn, id) {
   document.querySelector('.popover')?.remove();
   const t = S.tasks.get(id); if (!t) return;
   const next = nextStatus(t);
-  const flow = flowFor(t);
   const box = document.createElement('div');
   box.className = 'popover';
-  box.style.cssText = 'position:fixed;z-index:35;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px;min-width:190px';
-  box.innerHTML = flow.map((s) => `<button data-act="setStatus" data-id="${id}" data-status="${s.key}" style="display:flex;width:100%;align-items:center;gap:8px;border:0;background:${s.key === t.status ? 'var(--line2)' : 'none'};padding:7px 9px;border-radius:5px;text-align:left;font-weight:${s.key === next ? 650 : 400}">
-    <i style="width:8px;height:8px;border-radius:50%;background:${esc(s.color)}"></i>${esc(s.label)}${s.key === next ? '<span style="margin-left:auto;color:var(--faint);font-size:11px">next</span>' : ''}</button>`).join('');
+  box.innerHTML = flowFor(t).map((s) => `<button data-act="setStatus" data-id="${id}" data-status="${s.key}" class="${s.key === t.status ? 'cur' : ''}">
+    <span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)}${s.key === next ? '<span class="hint">next</span>' : s.key === t.status ? '<span class="hint">now</span>' : ''}</button>`).join('');
   document.body.appendChild(box);
   const r = btn.getBoundingClientRect();
-  box.style.left = Math.min(r.left, innerWidth - 210) + 'px';
-  box.style.top = (r.bottom + 4 + box.offsetHeight > innerHeight ? r.top - box.offsetHeight - 4 : r.bottom + 4) + 'px';
+  box.style.left = Math.min(r.left, innerWidth - 230) + 'px';
+  box.style.top = (r.bottom + 6 + box.offsetHeight > innerHeight ? r.top - box.offsetHeight - 6 : r.bottom + 6) + 'px';
 }
 
 // ---------------------------------------------------------------- events
@@ -834,6 +935,7 @@ document.addEventListener('click', async (e) => {
         await reloadProfiles(); render(); toast(p.active ? 'Access removed' : `${p.name} approved`);
       } else if (act === 'resetPw') resetPwModal(id);
       else if (act === 'newPerson') personModal(null);
+      else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
       else if (act === 'editPerson') personModal(id);
     } catch (ex) { toast(errMsg(ex), { error: true }); }
     return;
@@ -841,6 +943,9 @@ document.addEventListener('click', async (e) => {
   if (e.target.closest('a')) { document.getElementById('side')?.classList.remove('open'); return; }
   const row = e.target.closest('[data-open]');
   if (row) openTask(row.dataset.open);
+  const tg = e.target.closest('[data-toggle]'); if (tg) { toggleGroup(tg.dataset.toggle); return; }
+  const ft = e.target.closest('[data-f-tab]');
+  if (ft) { const v = ft.dataset.fTab; S.f.status = v === 'done' ? ([...doneKeys()][0] || 'all') : v; render(); return; }
   const g = e.target.closest('[data-group]'); if (g) { S.group = g.dataset.group; localStorage.setItem('pm.group', S.group); render(); }
   const v = e.target.closest('[data-view]'); if (v) { S.view = v.dataset.view; localStorage.setItem('pm.view', S.view); render(); }
 });
