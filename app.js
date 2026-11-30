@@ -35,6 +35,7 @@ const typeOf = (k) => S.types.find((t) => t.key === k) || { key: k, label: k, ne
 const brandOf = (id) => byId(S.brands, id);
 const person = (id) => byId(S.profiles, id);
 const pname = (id) => person(id)?.name || 'Someone';
+const cname = (c) => (c.author ? pname(c.author) : c.author_name || 'Someone');   // comments copied from Trello carry their own name
 const initials = (n) => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 const isAdmin = () => S.me?.role === 'admin' && S.me?.active;
 const PRIORITIES = [['urgent', 'Urgent', '#e5484d'], ['high', 'High', '#f5a524'], ['normal', 'Normal', '#3e63dd'], ['low', 'Low', '#8a8f98']];
@@ -1685,7 +1686,7 @@ function renderDrawerExtras() {
     if (a.kind === 'status') what = `moved it from ${statusOf(a.detail.from).label} to ${statusOf(a.detail.to).label}`;
     if (a.kind === 'assignees') what = `assigned ${(a.detail.to || []).map(pname).join(', ') || 'nobody'}`;
     if (a.kind === 'send_at') what = a.detail.to ? `set the send date to ${new Date(a.detail.to).toLocaleString()}` : 'removed the send date';
-    return `<div class="act">${esc(a.actor ? pname(a.actor) : 'Imported')} ${esc(what)} · ${esc(ago(a.created_at))}</div>`;
+    return `<div class="act">${esc(a.actor ? pname(a.actor) : 'Automatic')} ${esc(what)} · ${esc(ago(a.created_at))}</div>`;
   };
   const ae = document.activeElement; const typing = ae && (ae.id === 'cbody' || ae.id === 'cedit') ? ae.id : ''; const caret = typing ? [ae.selectionStart, ae.selectionEnd] : null;
   const feed = [...S.comments.map((c) => ({ at: c.created_at, c })), ...(S.showActivity ? S.activity.map((x) => ({ at: x.created_at, x })) : [])]
@@ -1695,8 +1696,8 @@ function renderDrawerExtras() {
       ${S.cfiles.length ? `<div class="pending">${S.cfiles.map((f, i) => `<span class="file">${ICON.clip}<span>${esc(f.name || 'screenshot.png')}</span><small>${fileSize(f.size)}</small><button type="button" data-act="unpickFile" data-id="${i}" title="Remove">✕</button></span>`).join('')}</div>` : ''}
       <div class="comment-actions"><button type="button" class="btn small ghost attach" data-act="pickFiles">${ICON.clip}Attach</button><input type="file" id="cfile" multiple hidden><button class="btn primary small" type="submit">Send</button></div></form>
     ${feed.map(({ c, x }) => c
-      ? `<div class="comment"><span class="av tone" style="${avatarTone(pname(c.author))}">${esc(initials(pname(c.author)))}</span><div style="flex:1;min-width:0">
-          <div class="by"><b>${esc(pname(c.author))}</b><span title="${esc(new Date(c.created_at).toLocaleString())}">${esc(ago(c.created_at))}${c.edited_at ? ' · edited' : ''}</span></div>
+      ? `<div class="comment"><span class="av tone" style="${avatarTone(cname(c))}">${esc(initials(cname(c)))}</span><div style="flex:1;min-width:0">
+          <div class="by"><b>${esc(cname(c))}</b><span title="${esc(new Date(c.created_at).toLocaleString())}">${esc(ago(c.created_at))}${c.edited_at ? ' · edited' : ''}</span></div>
           ${S.editComment === c.id
             ? `<textarea class="input" id="cedit" data-keep="cedit" rows="3">${esc(S.editDraft)}</textarea>${attachmentsHtml((c.attachments || []).filter((f) => !S.editDropped.has(f.path)), true)}
                <div class="comment-actions start"><button class="btn small primary" data-act="saveComment" data-id="${c.id}">Save</button><button class="btn small ghost" data-act="cancelComment">Cancel</button></div>`
