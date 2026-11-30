@@ -41,7 +41,8 @@ const isAdmin = () => S.me?.role === 'admin' && S.me?.active;
 const PRIORITIES = [['urgent', 'Urgent', '#e5484d'], ['high', 'High', '#f5a524'], ['normal', 'Normal', '#3e63dd'], ['low', 'Low', '#8a8f98']];
 const prioOf = (k) => PRIORITIES.find((p) => p[0] === k);
 const fmtDue = (iso) => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
-const doneKeys = () => new Set(S.statuses.filter((s) => s.is_done).map((s) => s.key));
+let doneCache = [null, new Set()];
+const doneKeys = () => { if (doneCache[0] !== S.statuses) doneCache = [S.statuses, new Set(S.statuses.filter((s) => s.is_done).map((s) => s.key))]; return doneCache[1]; };
 const isDone = (t) => doneKeys().has(t.status);
 
 function flowFor(task) {
@@ -60,6 +61,12 @@ function needsApproval(task, status) {
   return from <= gate && to > gate;
 }
 const APPROVAL_MSG = 'Move it to Internal review. Your admin approves it from there.';
+function blockedMove(task, status) {
+  if (!flowFor(task).some((s) => s.key === status)) {
+    return status === REVIEW && typeOf(task.type).needs_design ? 'Internal review is only for LTV Lab brands.' : `${typeOf(task.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`;
+  }
+  return needsApproval(task, status) ? APPROVAL_MSG : '';
+}
 const toReview = () => [...S.tasks.values()].filter((t) => t.status === REVIEW && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
 function nextStatus(task) {
@@ -149,24 +156,25 @@ async function loadAll() {
     sb.from('task_types').select('*').order('position'),
     sb.from('profiles').select('*').order('name'),
     sb.from('brands').select('*').order('position').order('name'),
+    loadTools(), loadLabels(),
   ]);
   for (const r of [st, ty, pr, br]) if (r.error) throw r.error;
   S.statuses = st.data; S.types = ty.data; S.profiles = pr.data; S.brands = br.data;
-  await loadTools();
-  const done = S.statuses.filter((s) => s.is_done).map((s) => s.key);
-  const open = await fetchAll(() => {
-    let q = sb.from('tasks').select('*').eq('archived', false).order('id');
-    if (done.length) q = q.not('status', 'in', `(${done.join(',')})`);
-    return q;
-  });
-  const recent = done.length ? await fetchAll(() => sb.from('tasks').select('*').eq('archived', false)
-    .in('status', done).gte('completed_at', since).order('id')) : [];
+  const done = [...doneKeys()];
+  const [open, recent] = await Promise.all([
+    fetchAll(() => {
+      let q = sb.from('tasks').select('*').eq('archived', false).order('id');
+      if (done.length) q = q.not('status', 'in', `(${done.join(',')})`);
+      return q;
+    }),
+    done.length ? fetchAll(() => sb.from('tasks').select('*').eq('archived', false)
+      .in('status', done).gte('completed_at', since).order('id')) : [],
+  ]);
   const m = new Map();
   for (const t of [...open, ...recent]) m.set(t.id, t);
   if (S.olderDoneLoaded) for (const [id, t] of S.tasks) if (!m.has(id) && isDone(t)) m.set(id, t);
   for (const [id, patch] of S.dirty) { const t = m.get(id); if (t) m.set(id, { ...t, ...patch }); }  // unsaved local edits win
   S.tasks = m;
-  await loadLabels();
   S.loaded = true;
   loadCommentCounts().then(scheduleRender).catch(() => {});
 }
@@ -216,9 +224,14 @@ function subscribe() {
       if (data) { S.brands = data; scheduleRender(); }
     })
     .subscribe((status) => {
-      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setTimeout(() => refresh(true), 5000);
+      if (status === 'SUBSCRIBED') retryWait = 5000;
+      if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && !retryTimer) {
+        retryTimer = setTimeout(() => { retryTimer = null; refresh(true); }, retryWait);
+        retryWait = Math.min(retryWait * 2, 5 * 60000);
+      }
     });
 }
+let retryTimer = null; let retryWait = 5000;
 
 let refreshing = false;
 async function refresh(resub) {
@@ -234,16 +247,19 @@ async function loadTaskExtras(id) {
     sb.from('comments').select('*').eq('task_id', id).order('created_at'),
     sb.from('activity').select('*').eq('task_id', id).order('created_at', { ascending: false }).limit(40),
   ]);
-  if (S.route.task !== id) return;
-  S.comments = c.data || []; S.activity = a.data || [];
+  if (S.route.task !== id || c.error || a.error) return;   // keep what is on screen if the read failed
+  S.comments = c.data; S.activity = a.data;
   renderDrawerExtras();
 }
 
+let editSeq = 0; const latestEdit = new Map();   // "task:field" -> newest save that touched it
 async function updateTask(id, patch, opts = {}) {
   const before = getTask(id); if (!before) return false;
   const home = before.archived ? S.archived : S.tasks;
   const old = Object.fromEntries(Object.keys(patch).map((k) => [k, before[k]]));
   home.set(id, { ...before, ...patch });
+  const mine = ++editSeq; for (const k of Object.keys(patch)) latestEdit.set(id + ':' + k, mine);
+  const newer = (k) => (latestEdit.get(id + ':' + k) || 0) > mine;
   S.saving++; setSaved();
   if (!opts.noRender) scheduleRender();
   const { data, error } = await sb.from('tasks').update(patch).eq('id', id).select().maybeSingle();
@@ -256,14 +272,16 @@ async function updateTask(id, patch, opts = {}) {
       toast('Not saved yet: ' + S.saveError + ' Your text is kept and will save when the connection is back.', { error: true });
       setSaved(); return false;
     }
-    const cur = home.get(id); if (cur) home.set(id, { ...cur, ...old });
+    const cur = home.get(id); if (cur) home.set(id, { ...cur, ...Object.fromEntries(Object.entries(old).filter(([k]) => !newer(k))) });
     toast('Not saved: ' + S.saveError, { error: true });
-    setSaved(); render();
+    setSaved(); repaint();
     return false;
   }
   S.saveError = '';
   if (S.dirty.has(id)) { const d = S.dirty.get(id); for (const k of Object.keys(patch)) delete d[k]; if (!Object.keys(d).length) S.dirty.delete(id); }
-  if (data.archived) { S.tasks.delete(id); S.archived.set(id, data); } else { S.archived.delete(id); S.tasks.set(id, data); }
+  const now = getTask(id); const row = { ...data };
+  if (now) for (const k of Object.keys(row)) if (newer(k)) row[k] = now[k];
+  if (row.archived) { S.tasks.delete(id); S.archived.set(id, row); } else { S.archived.delete(id); S.tasks.set(id, row); }
   setSaved();
   if (!opts.noRender) scheduleRender();
   return true;
@@ -271,8 +289,7 @@ async function updateTask(id, patch, opts = {}) {
 
 async function setStatus(id, status) {
   const t = getTask(id); if (!t || t.status === status) return;
-  if (!typeOf(t.type).needs_design && statusOf(status).design_only) { toast(`${typeOf(t.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`, { error: true }); return; }
-  if (needsApproval(t, status)) { toast(APPROVAL_MSG, { error: true }); return; }
+  const why = blockedMove(t, status); if (why) { toast(why, { error: true }); return; }
   const prev = t.status; const prevOrder = t.sort_order ?? null;
   if (await updateTask(id, { status, sort_order: null })) {
     toast(`${cleanTitle(t).slice(0, 48)} → ${statusOf(status).label}`, { undo: () => updateTask(id, { status: prev, sort_order: prevOrder }) });
@@ -431,8 +448,21 @@ function renderPending() {
 let renderQueued = false;
 function scheduleRender() { if (!renderQueued) { renderQueued = true; requestAnimationFrame(() => { renderQueued = false; render(); }); } }
 
+// Redraw a part of the screen only when it actually changed, and keep the scroll position inside it.
+const SCROLLERS = '.side-scroll, .hbars, .cday, .preview';
+function paint(el, html) {
+  if (!el || el._html === html) return false;
+  const kept = [...el.querySelectorAll(SCROLLERS)].map((x) => x.scrollTop);
+  el.innerHTML = html; el._html = html;
+  el.querySelectorAll(SCROLLERS).forEach((x, i) => { if (kept[i]) x.scrollTop = kept[i]; });
+  return true;
+}
+// put the screen back to what is saved, e.g. after a change was refused
+function repaint() { document.querySelectorAll('#side, #top, #content, #drawer, #extras, #bulk').forEach((el) => { el._html = null; }); render(); }
+let renderLater = false; let lastPage = ''; let lastShown = null;
 function render() {
   if (!S.me?.active || !S.loaded) return;
+  if (drag?.ghost || bdrag?.ghost) { renderLater = true; return; }   // never redraw under a card being dragged
   // keep focus & caret if the user is typing in the drawer / search
   const ae = document.activeElement; const keep = ae && ae.dataset && ae.dataset.keep;
   const caret = keep ? [ae.selectionStart, ae.selectionEnd] : null;
@@ -453,11 +483,12 @@ function render() {
   renderMain();
   bulkBar();
   renderDrawer();
-  document.querySelector('.content').scrollTop = scroll;
-  document.querySelector('.content').scrollLeft = sideways;
-  const db = document.querySelector('.drawer-body'); if (db) db.scrollTop = dscroll;
-  const ts = document.querySelector('.t-side'); if (ts) ts.scrollTop = side;
-  const dc = document.querySelector('.drawer-cols'); if (dc) dc.scrollTop = mscroll;
+  // a new page or task starts at the top; otherwise stay exactly where you were
+  const page = `${S.route.page}/${S.route.id}/${S.view}`; const samePage = page === lastPage; lastPage = page;
+  const sameTask = S.route.task === lastShown; lastShown = S.route.task;
+  const put = (sel, top, left) => { const x = document.querySelector(sel); if (!x) return; if (x.scrollTop !== top) x.scrollTop = top; if (left !== undefined && x.scrollLeft !== left) x.scrollLeft = left; };
+  put('.content', samePage ? scroll : 0, samePage ? sideways : 0);
+  put('.drawer-body', sameTask ? dscroll : 0); put('.t-side', sameTask ? side : 0); put('.drawer-cols', sameTask ? mscroll : 0);
   for (const c of document.querySelectorAll('.col')) { const y = colScroll.get(S.route.page + S.route.id + c.dataset.col); if (y) c.querySelector('.col-body').scrollTop = y; }
   if (keep) {
     const el = document.querySelector(`[data-keep="${keep}"]`);
@@ -488,7 +519,14 @@ function sentence(s) {
   if (letters.length < 5 || letters !== letters.toUpperCase()) return s;
   return s.toLowerCase().replace(/(^\s*[a-z])|([.!?]\s+[a-z])/g, (m) => m.toUpperCase()).replace(/\bi\b/g, 'I');
 }
+const titleCache = new Map();
 function cleanTitle(t) {
+  const key = (brandOf(t.brand_id)?.name || '') + '\n' + (t.title || '');
+  let out = titleCache.get(key);
+  if (out === undefined) { out = tidyTitle(t); titleCache.set(key, out); }
+  return out;
+}
+function tidyTitle(t) {
   let s = t.title || '';
   const b = brandOf(t.brand_id)?.name || '';
   s = s.replace(/\(\s*send\s+on[^)]*\)/ig, ' ');
@@ -1035,6 +1073,7 @@ document.addEventListener('pointerdown', (e) => {
 document.addEventListener('touchmove', (e) => { if (drag?.ghost) e.preventDefault(); }, { passive: false });
 document.addEventListener('pointermove', (e) => {
   if (!drag) return;
+  if (e.pointerType === 'mouse' && e.buttons === 0) { endDrag(e, true); return; }
   if (!drag.ghost) {
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
     if (drag.touch) { clearTimeout(drag.timer); drag = null; return; }   // a swipe before the hold: let the page scroll
@@ -1047,6 +1086,7 @@ document.addEventListener('pointermove', (e) => {
 function endDrag(e, cancel) {
   if (!drag) return;
   const d = drag; drag = null; clearTimeout(d.timer);
+  if (renderLater) { renderLater = false; scheduleRender(); }
   if (!d.ghost) return;               // it was a click, not a drag
   d.ghost.remove(); d.card.classList.remove('dragging'); document.body.classList.remove('is-dragging');
   const spot = cancel ? null : dropSpotAt(e.clientX, e.clientY, d);
@@ -1133,8 +1173,7 @@ async function saveOrder(patches) {
 async function placeTask(id, status, ids) {
   const t = getTask(id); if (!t) return;
   const moved = !!status && status !== t.status;
-  if (moved && !typeOf(t.type).needs_design && statusOf(status).design_only) { toast(`${typeOf(t.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`, { error: true }); return; }
-  if (moved && needsApproval(t, status)) { toast(APPROVAL_MSG, { error: true }); return; }
+  const why = moved ? blockedMove(t, status) : ''; if (why) { toast(why, { error: true }); return; }
   const patches = new Map([...planOrder(ids, id)].filter(([x, v]) => getTask(x) && getTask(x).sort_order !== v).map(([x, v]) => [x, { sort_order: v }]));
   if (moved) patches.set(id, { ...patches.get(id), status });
   if (!patches.size) return;
@@ -1179,6 +1218,7 @@ document.addEventListener('pointerdown', (e) => {
 document.addEventListener('touchmove', (e) => { if (bdrag?.ghost) e.preventDefault(); }, { passive: false });
 document.addEventListener('pointermove', (e) => {
   if (!bdrag) return;
+  if (e.pointerType === 'mouse' && e.buttons === 0) { endBrandDrag(e, true); return; }
   if (!bdrag.ghost) {
     if (Math.hypot(e.clientX - bdrag.x, e.clientY - bdrag.y) < 6) return;
     if (bdrag.touch) { clearTimeout(bdrag.timer); bdrag = null; return; }   // a swipe: let the list scroll
@@ -1197,6 +1237,7 @@ function endBrandDrag(e, cancel) {
   const d = bdrag; clearTimeout(d.timer);
   const spot = d.ghost && !cancel ? brandSpot(e.clientX, e.clientY) : null;
   bdrag = null;
+  if (renderLater) { renderLater = false; scheduleRender(); }
   if (!d.ghost) return;               // a normal click: open the brand
   d.ghost.remove(); document.body.classList.remove('is-dragging'); markBrand(null);
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 50);
@@ -1275,11 +1316,14 @@ async function deleteTasks(ids) {
   S.sel.clear(); if (ids.includes(S.route.task)) closeTask(); render();
   toast(`${ids.length} task${ids.length > 1 ? 's' : ''} deleted`);
 }
-async function bulkStatus(ids, status) {
+async function bulkStatus(all, status) {
+  const ids = all.filter((id) => { const t = getTask(id); return t && !blockedMove(t, status); });
+  const skipped = all.length - ids.length;
+  if (!ids.length) { const t = getTask(all[0]); if (t) toast(blockedMove(t, status), { error: true }); return; }
   const before = new Map(ids.map((id) => [id, getTask(id)?.status]));
   if (await bulkPatch(ids, { status, sort_order: null })) {
     S.sel.clear(); render();
-    toast(`${ids.length} moved to ${statusOf(status).label}`, { undo: async () => {
+    toast(`${ids.length} moved to ${statusOf(status).label}${skipped ? ` (${skipped} left where they were: that step is not for them)` : ''}`, { undo: async () => {
       const byOld = new Map(); for (const [id, s] of before) { if (!byOld.has(s)) byOld.set(s, []); byOld.get(s).push(id); }
       for (const [s, list] of byOld) await bulkPatch(list, { status: s });
     } });
@@ -1312,16 +1356,16 @@ async function duplicateTask(id) {
 function bulkBar() {
   const el = document.getElementById('bulk'); if (!el) return;
   const ids = [...S.sel].filter((id) => getTask(id));
-  if (!ids.length) { el.innerHTML = ''; document.body.classList.remove('selecting'); return; }
+  if (!ids.length) { paint(el, ''); document.body.classList.remove('selecting'); return; }
   document.body.classList.add('selecting');
   const archivedView = S.f.status === 'archived';
-  el.innerHTML = `<div class="bulk"><b>${ids.length} selected</b>
+  paint(el, `<div class="bulk"><b>${ids.length} selected</b>
     ${archivedView ? (isAdmin() ? '<button class="btn small" data-act="bulkRestore">Restore</button>' : '') : `
     <select class="ghost-select" data-bulk="status"><option value="">Move to…</option>${S.statuses.map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select>
     <select class="ghost-select" data-bulk="assign"><option value="">Assign…</option>${S.profiles.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}<option value="none">Nobody</option></select>
     ${isAdmin() ? '<button class="btn small" data-act="bulkArchive">Archive</button>' : ''}`}
     ${isAdmin() ? `<button class="btn small ghost danger" data-act="bulkDelete">Delete</button>` : ''}
-    <button class="btn small ghost" data-act="bulkClear" title="Clear selection (Esc)">✕</button></div>`;
+    <button class="btn small ghost" data-act="bulkClear" title="Clear selection (Esc)">✕</button></div>`);
 }
 
 // quick add: "s:<status>" (a status group or column) or "d:<date>" (a date group or calendar day)
@@ -1349,6 +1393,7 @@ async function quickAdd(form) {
     if (date) Object.assign(row, fromInputs(date, ''));
   }
   if (!typeOf(row.type).needs_design && statusOf(row.status).design_only) row.status = 'upload_to_klaviyo';
+  const why = blockedMove(row, row.status); if (why) { toast(why, { error: true }); return; }
   if (S.route.page === 'mine') row.assignees = [S.me.id];
   else if (S.f.who && S.f.who !== 'none') row.assignees = [S.f.who];
   const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
@@ -1410,7 +1455,7 @@ function renderSide() {
   const section = (key, label, items, extra = '') => items ? `<div class="nav-label" data-sec="${key}"><span class="sec-t"><span class="chev ${closedSec.has(key) ? 'shut' : ''}">▾</span>${label}</span>${extra}</div>
     ${closedSec.has(key) ? '' : `<nav>${items}</nav>`}` : '';
   const darkNow = document.documentElement.dataset.theme === 'dark';
-  document.getElementById('side').innerHTML = `
+  paint(document.getElementById('side'), `
     <div class="side-head"><span class="logo">A</span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Jump to (⌘K)">⌘K</button></div>
     <div class="side-scroll">
     <nav>
@@ -1428,7 +1473,7 @@ function renderSide() {
     </div>
     <div class="side-foot"><span class="av" style="margin:0">${esc(initials(S.me.name))}</span><span class="who" data-act="profile" title="Your profile">${esc(S.me.name)}</span>
       <button class="icon-btn" data-act="theme" title="${darkNow ? 'Light mode' : 'Dark mode'}">${darkNow ? ICON_SUN : ICON_MOON}</button>
-      <button data-act="signout">Sign out</button></div>`;
+      <button data-act="signout">Sign out</button></div>`);
 }
 
 function filterBar(showBrand) {
@@ -1503,17 +1548,17 @@ function renderMain() {
     lastView = view; content.classList.remove('enter'); void content.offsetWidth; content.classList.add('enter');
     clearTimeout(renderMain.t); renderMain.t = setTimeout(() => content.classList.remove('enter'), 600);
   }
-  if (r.page === 'team') { top.innerHTML = `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`; content.innerHTML = teamPage(); return; }
+  if (r.page === 'team') { paint(top, `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`); paint(content, teamPage()); return; }
   if (r.page === 'brands') {
-    top.innerHTML = `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newBrand">Add brand</button>' : ''}</div>`;
-    content.innerHTML = brandsPage(); return;
+    paint(top, `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newBrand">Add brand</button>' : ''}</div>`);
+    paint(content, brandsPage()); return;
   }
   if (r.page === 'dashboard') {
     if (!isAdmin()) { go('#/mine'); return; }
-    top.innerHTML = `<div class="topbar">${menu}<h2>Dashboard</h2><span class="spacer"></span>
+    paint(top, `<div class="topbar">${menu}<h2>Dashboard</h2><span class="spacer"></span>
       <span class="tabs seg">${[['main', 'Main brands'], ['ltv', 'LTV Lab brands']].map(([k, l]) => `<button data-dash="${k}" class="${S.dashGroup === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>
-      <div class="subline"><span>Live numbers for ${S.dashGroup === 'ltv' ? 'LTV Lab' : 'main'} brands only. Only admins can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`;
-    content.innerHTML = dashboardPage(); return;
+      <div class="subline"><span>Live numbers for ${S.dashGroup === 'ltv' ? 'LTV Lab' : 'main'} brands only. Only admins can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`);
+    paint(content, dashboardPage()); return;
   }
   let title = 'Due soon'; let sub = '';
   if (r.page === 'all') title = 'All tasks';
@@ -1521,18 +1566,18 @@ function renderMain() {
   const withHero = r.page === 'today' || r.page === 'mine';
   if (r.page === 'brand') {
     const b = brandOf(r.id);
-    if (!b) { top.innerHTML = `<div class="topbar">${menu}<h2>Brand not found</h2></div>`; content.innerHTML = ''; return; }
+    if (!b) { paint(top, `<div class="topbar">${menu}<h2>Brand not found</h2></div>`); paint(content, ''); return; }
     title = b.name;
     const ext = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="ext ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${strong ? ICON.notion : ''}${label} ↗</a>` : ''; };
     sub = `<span class="badge">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main brand'}</span>${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${safeUrl(b.copy_dir_url) ? `<a class="ext strong" href="${esc(safeUrl(b.copy_dir_url))}" target="_blank" rel="noopener">${ICON.lines}Email copy directory ↗</a>` : ''}${ext(b.figma_url, 'Figma file')}${ext(b.website_url, 'Website')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
       <a href="#/brand/${b.id}" class="ext strong" data-act="copyBrandLink" data-id="${b.id}" title="Copy a link to this brand's tasks">${ICON_LINK}Copy link</a>
       ${isAdmin() ? `<a href="#" class="ext" data-act="brandMenu" data-id="${b.id}">Brand options</a>` : ''}`;
   }
-  top.innerHTML = `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
-    <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${withHero ? '' : filterBar(r.page !== 'brand')}`;
+  paint(top, `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
+    <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${withHero ? '' : filterBar(r.page !== 'brand')}`);
   // on the two home pages the greeting and filters scroll with the list
   const head = withHero ? hero(r.page) + (r.page === 'mine' ? reviewPanel() : '') + filterBar(true) : '';
-  if (S.f.status === 'archived' && !S.archivedLoaded) { content.innerHTML = head + '<div class="empty">Loading archived tasks…</div>'; loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
+  if (S.f.status === 'archived' && !S.archivedLoaded) { paint(content, head + '<div class="empty">Loading archived tasks…</div>'); loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
   const list = visibleTasks();
   const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && S.f.status !== 'archived' && r.page !== 'today';
   const older = showOlder ? `<div style="text-align:center;margin-top:24px"><button class="btn small ghost" data-act="older">Show tasks completed more than ${DONE_WINDOW_DAYS} days ago</button></div>` : '';
@@ -1540,10 +1585,10 @@ function renderMain() {
   const banner = S.f.status === 'archived'
     ? `<div class="banner">Archived tasks are hidden everywhere else. Open one to restore it, or select several and press Restore.</div>`
     : doneShown.length && isAdmin() ? `<div class="banner">${doneShown.length} done task${doneShown.length > 1 ? 's' : ''} shown. <button class="btn small" data-act="archiveDone">Archive all of them</button></div>` : '';
-  if (S.view === 'calendar' && S.f.status !== 'archived') { content.innerHTML = head + banner + calendarView(list); return; }
-  if (!list.length && hasFilters()) { content.innerHTML = `${head}${banner}<div class="empty">No tasks match your filters.<br><br><button class="btn small" data-act="clearFilters">Clear filters</button></div>${older}`; return; }
-  if (!list.length) { content.innerHTML = `${head}${banner}<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : S.f.status === 'archived' ? 'Nothing archived.' : 'No tasks here.'}</div>${S.view === 'board' || S.f.status === 'archived' ? '' : `<div class="group">${qaddRow(S.group === 'status' ? 's:copy_needed' : 'd:none')}</div>`}${older}`; return; }
-  content.innerHTML = head + banner + (S.view === 'board' && S.f.status !== 'archived' ? boardView(list) : listView(list)) + older;
+  if (S.view === 'calendar' && S.f.status !== 'archived') { paint(content, head + banner + calendarView(list)); return; }
+  if (!list.length && hasFilters()) { paint(content, `${head}${banner}<div class="empty">No tasks match your filters.<br><br><button class="btn small" data-act="clearFilters">Clear filters</button></div>${older}`); return; }
+  if (!list.length) { paint(content, `${head}${banner}<div class="empty">${r.page === 'today' ? 'Nothing overdue, due today or tomorrow.' : S.f.status === 'archived' ? 'Nothing archived.' : 'No tasks here.'}</div>${S.view === 'board' || S.f.status === 'archived' ? '' : `<div class="group">${qaddRow(S.group === 'status' ? 's:copy_needed' : 'd:none')}</div>`}${older}`); return; }
+  paint(content, head + banner + (S.view === 'board' && S.f.status !== 'archived' ? boardView(list) : listView(list)) + older);
 }
 
 const collapsed = new Set(JSON.parse(localStorage.getItem('pm.collapsed') || '[]'));
@@ -1605,25 +1650,43 @@ function boardView(list) {
 }
 
 // ---------------------------------------------------------------- drawer
-function linkField(t, field, label, ph) {
-  const u = safeUrl(t[field]);
-  if (u && S.editLink !== field) return `<span class="time-pair"><a class="qlink" href="${esc(u)}" target="_blank" rel="noopener">${label}<span style="color:var(--faint)">↗</span></a><button class="btn small ghost" data-act="editLink" data-field-name="${field}">Change</button></span>`;
-  return `<input class="link" data-field="${field}" data-keep="${field}" placeholder="${ph}" value="${esc(t[field] || '')}">`;
-}
 // The two links a designer needs. The task's own field first, otherwise the one written in the description.
 const tidyUrl = (u) => safeUrl(String(u || '').replace(/\\/g, '').replace(/[*)\].,;]+$/, ''));
 const briefLinks = (t, re) => String(t.description || '').replace(/\\/g, '').split('\n').flatMap((line) => (line.match(re) || []).map((url) => ({ url, line })));
 const copyLinkOf = (t) => tidyUrl(t.copy_doc_url || briefLinks(t, /https:\/\/docs\.google\.com\/document\/[^\s)\]<>"]+/g).filter((x) => /copy/i.test(x.line) && !/calendar|directory/i.test(x.line)).pop()?.url);
 const figmaLinkOf = (t) => tidyUrl(t.figma_url || briefLinks(t, /https:\/\/(?:www\.)?figma\.com\/design\/[^\s)\]<>"]*node-id=[^\s)\]<>"]+/g)[0]?.url);
+const ICON_PEN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M11 2.5l2.5 2.5-8 8H3v-2.500z"/><path d="M9.500 4l2.5 2.5"/></svg>';
+// one of the two big buttons, with its own Edit button; editing happens right where the button was
+function linkSlot(url, field, label, icon, ph) {
+  if (S.editLink === field) {
+    return `<form class="main-edit" data-linkform="${field}"><input class="input" name="url" data-keep="${field}" placeholder="${ph}" aria-label="${label} link" autocomplete="off" value="${esc(S.linkDraft ?? url)}">
+      <button class="btn small primary" type="submit">Save</button><button class="btn small ghost" type="button" data-act="cancelLink">Cancel</button></form>`;
+  }
+  if (!url) return `<div class="main-slot"><button class="main-link missing" data-act="editLink" data-field-name="${field}">${icon}Add ${label} link</button></div>`;
+  return `<div class="main-slot"><a class="main-link" href="${esc(url)}" target="_blank" rel="noopener">${icon}${label === 'Figma' ? 'Figma design' : 'Copy doc'}<span>↗</span></a><button class="link-edit" data-act="editLink" data-field-name="${field}" title="Change the ${label} link" aria-label="Change the ${label} link">${ICON_PEN}Edit</button></div>`;
+}
+async function saveLink(field, value) {
+  const id = S.route.task; const t = getTask(id); if (!t) return;
+  const v = value.trim();
+  if (!isUrlOrEmpty(v)) { toast('Links must start with https://', { error: true }); return; }
+  const old = field === 'figma_url' ? figmaLinkOf(t) : copyLinkOf(t);
+  const patch = { [field]: v || null };
+  // keep the description in step, so it never shows the old link
+  const text = String(t.description || '');
+  if (v && old && v !== old && text.includes(old)) patch.description = text.split(old).join(v);
+  S.editLink = null; S.linkDraft = undefined;
+  if (await updateTask(id, patch)) toast('Link saved');
+  render();
+}
 
 function renderDrawer() {
   const el = document.getElementById('drawer');
   const id = S.route.task;
-  if (!id) { el.innerHTML = ''; el.dataset.task = ''; return; }
+  if (!id) { paint(el, ''); el.dataset.task = ''; return; }
   const t = getTask(id);
   if (!t) {
-    el.innerHTML = `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb"></span><button class="btn small ghost" data-act="closeTask">Close</button></div>
-      <div class="drawer-body"><p class="empty">Loading…</p></div></div>`;
+    paint(el, `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb"></span><button class="btn small ghost" data-act="closeTask">Close</button></div>
+      <div class="drawer-body"><p class="empty">Loading…</p></div></div>`);
     fetchSingle(id);
     return;
   }
@@ -1634,6 +1697,7 @@ function renderDrawer() {
   const wasEditing = el.dataset.task === id && S.editDesc;
   if (el.dataset.task !== id) { S.editDesc = false; S.editLink = null; S.moreOpen = false; }
   if (el.dataset.task !== id) { const fresh = !el.dataset.task; el.className = fresh ? 'opening' : ''; if (fresh) { clearTimeout(renderDrawer.t); renderDrawer.t = setTimeout(() => { el.className = ''; }, 450); } }
+  if (el.dataset.task !== id) { el.innerHTML = ''; el._html = null; }
   el.dataset.task = id;
   const b = brandOf(t.brand_id); const next = nextStatus(t); const st = statusOf(t.status);
   const inp = toInputs(t);
@@ -1642,7 +1706,7 @@ function renderDrawer() {
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
   const short = cleanTitle(t);
   const copyUrl = copyLinkOf(t); const figmaUrl = figmaLinkOf(t);
-  el.innerHTML = `<div class="drawer-bg" data-act="closeTask"></div>
+  paint(el, `<div class="drawer-bg" data-act="closeTask"></div>
   <div class="drawer" role="dialog" aria-label="Task">
     <div class="drawer-head">
       <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
@@ -1669,8 +1733,8 @@ function renderDrawer() {
       </div>
 
       <div class="main-links">
-        ${copyUrl ? `<a class="main-link" href="${esc(copyUrl)}" target="_blank" rel="noopener">${ICON.lines}Copy doc<span>↗</span></a>` : `<button class="main-link missing" data-act="addLink" data-field-name="copy_doc_url">${ICON.lines}Add copy doc link</button>`}
-        ${figmaUrl ? `<a class="main-link" href="${esc(figmaUrl)}" target="_blank" rel="noopener">${ICON.image}Figma design<span>↗</span></a>` : `<button class="main-link missing" data-act="addLink" data-field-name="figma_url">${ICON.image}Add Figma link</button>`}
+        ${linkSlot(copyUrl, 'copy_doc_url', 'copy doc', ICON.lines, 'Paste the Google Doc link')}
+        ${linkSlot(figmaUrl, 'figma_url', 'Figma', ICON.image, 'Paste the Figma link')}
       </div>
 
       <div class="props">
@@ -1692,8 +1756,6 @@ function renderDrawer() {
           <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
           <div class="k">Work due</div><div class="v"><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
           <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
-          <div class="k">Copy doc</div><div class="v">${linkField(t, 'copy_doc_url', 'Google Doc', 'Paste a Google Doc link')}</div>
-          <div class="k">Figma</div><div class="v">${linkField(t, 'figma_url', 'Figma file', 'Paste a Figma link')}</div>
           <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
         </div>
         <div class="quick-links">${qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.copy_dir_url, 'Copy directory', ICON.lines)}${qlink(b?.klaviyo_url, 'Klaviyo')}</div>
@@ -1701,7 +1763,7 @@ function renderDrawer() {
     </div>
     <aside class="t-side" id="extras"></aside>
     </div>
-  </div>`;
+  </div>`);
   for (const [f, v] of Object.entries(keepVals)) { const x = el.querySelector(`[data-field="${f}"]`); if (x) x.value = v; }
   autoGrow(el.querySelector('.title-input'));
   renderDrawerExtras();
@@ -1714,7 +1776,8 @@ async function fetchSingle(id) {
   try { await fetchSingleNow(id); } finally { fetching.delete(id); }
 }
 async function fetchSingleNow(id) {
-  const { data } = await sb.from('tasks').select('*').eq('id', id).maybeSingle();
+  const { data, error } = await sb.from('tasks').select('*').eq('id', id).maybeSingle();
+  if (error) { toast(errMsg(error), { error: true }); return; }
   if (data) { (data.archived ? S.archived : S.tasks).set(id, data); render(); }
   else if (S.route.task === id) { toast('That task was deleted or archived.', { error: true }); closeTask(); }
 }
@@ -1733,8 +1796,8 @@ function renderDrawerExtras() {
   const ae = document.activeElement; const typing = ae && (ae.id === 'cbody' || ae.id === 'cedit') ? ae.id : ''; const caret = typing ? [ae.selectionStart, ae.selectionEnd] : null;
   const feed = [...S.comments.map((c) => ({ at: c.created_at, c })), ...(S.showActivity ? S.activity.map((x) => ({ at: x.created_at, x })) : [])]
     .sort((p, q) => String(q.at).localeCompare(String(p.at)));
-  box.innerHTML = `<div class="side-title"><b>${ICON.chat}Comments and activity</b><button class="btn small ghost" data-act="toggleActivity">${S.showActivity ? 'Hide history' : 'Show history'}</button></div>
-    <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment, or paste a screenshot…" rows="2">${esc(draft)}</textarea>
+  paint(box, `<div class="side-title"><b>${ICON.chat}Comments and activity</b><button class="btn small ghost" data-act="toggleActivity">${S.showActivity ? 'Hide history' : 'Show history'}</button></div>
+    <form class="comment-form" id="cform"><textarea class="input" id="cbody" data-keep="cbody" placeholder="Write a comment, or paste a screenshot…" rows="2"></textarea>
       ${S.cfiles.length ? `<div class="pending">${S.cfiles.map((f, i) => `<span class="file">${ICON.clip}<span>${esc(f.name || 'screenshot.png')}</span><small>${fileSize(f.size)}</small><button type="button" data-act="unpickFile" data-id="${i}" title="Remove">✕</button></span>`).join('')}</div>` : ''}
       <div class="comment-actions"><button type="button" class="btn small ghost attach" data-act="pickFiles">${ICON.clip}Attach</button><input type="file" id="cfile" multiple hidden><button class="btn primary small" type="submit">Send</button></div></form>
     ${feed.map(({ c, x }) => c
@@ -1745,7 +1808,8 @@ function renderDrawerExtras() {
                <div class="comment-actions start"><button class="btn small primary" data-act="saveComment" data-id="${c.id}">Save</button><button class="btn small ghost" data-act="cancelComment">Cancel</button></div>`
             : `${c.body ? `<div class="bubble body">${linkify(c.body)}</div>` : ''}${attachmentsHtml(c.attachments)}
                <div class="comment-links">${c.author === S.me.id ? `<button class="link-btn edit" data-act="editComment" data-id="${c.id}">Edit</button>` : ''}${c.author === S.me.id || isAdmin() ? `<button class="link-btn" data-act="delComment" data-id="${c.id}">Delete</button>` : ''}</div>`}</div></div>`
-      : actLine(x)).join('') || '<div class="act">No comments yet.</div>'}`;
+      : actLine(x)).join('') || '<div class="act">No comments yet.</div>'}`);
+  const area = box.querySelector('#cbody'); if (area && area.value !== draft) area.value = draft;
   if (typing) { const c = document.getElementById(typing); if (c) { c.focus(); try { c.setSelectionRange(...caret); } catch {} } }
 }
 function linkify(text) {
@@ -1774,14 +1838,8 @@ function saveField(id, field, value) {
   const t = getTask(id); if (!t) return;
   if (field === 'title') {
     const v = value.trim();
-    if (!v) { toast('A task needs a title.', { error: true }); render(); return; }
+    if (!v) { toast('A task needs a title.', { error: true }); repaint(); return; }
     if (v !== t.title) updateTask(id, { title: v }, { noRender: true, keepLocal: true });
-    return;
-  }
-  if (field === 'copy_doc_url' || field === 'figma_url') {
-    const v = value.trim();
-    if (!isUrlOrEmpty(v)) { S.saveError = 'Links must start with https://'; setSaved(); toast('Links must start with https://', { error: true }); return; }
-    if ((t[field] || '') !== v) updateTask(id, { [field]: v || null }, { noRender: true, keepLocal: true });
     return;
   }
   if (field === 'description' && value !== t.description) updateTask(id, { description: value }, { noRender: true, keepLocal: true });
@@ -1858,6 +1916,7 @@ function newTaskModal() {
     const row = { brand_id: fd.get('brand_id'), title, type: fd.get('type'), status: fd.get('status'), ...when, assignees: fd.get('assignee') ? [fd.get('assignee')] : [],
       category: fd.get('category') || null };
     if (!typeOf(row.type).needs_design && statusOf(row.status).design_only) row.status = 'upload_to_klaviyo';
+    const why = blockedMove(row, row.status); if (why) return why;
     const { data, error } = await sb.from('tasks').insert(row).select().single();
     if (error) throw error;
     S.tasks.set(data.id, data); openTask(data.id);
@@ -2029,10 +2088,10 @@ document.addEventListener('click', async (e) => {
         await reloadProfiles(); render(); toast(p.active ? 'Access removed' : `${p.name} approved`);
       } else if (act === 'resetPw') resetPwModal(id);
       else if (act === 'newPerson') personModal(null);
-      else if (act === 'editLink') { S.editLink = a.dataset.fieldName; render(); document.querySelector(`[data-field="${S.editLink}"]`)?.focus(); }
+      else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
+      else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
       else if (act === 'needsChanges') { await setStatus(id, 'design_needed'); document.querySelector('#extras textarea')?.focus(); toast('Back to Design needed. Write what to change in the comments.'); }
       else if (act === 'moreDetails') { S.moreOpen = !S.moreOpen; render(); }
-      else if (act === 'addLink') { S.moreOpen = true; S.editLink = a.dataset.fieldName; render(); const x = document.querySelector(`.more-box [data-field="${a.dataset.fieldName}"]`); x?.scrollIntoView({ block: 'center' }); x?.focus(); }
       else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
       else if (act === 'editPerson') personModal(id);
       else if (act === 'newTool') toolModal(null);
@@ -2077,13 +2136,13 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.f === 'q') { S.f.q = el.value; scheduleRender(); return; }
   if (el.id === 'cbody') { S.cdraft = el.value; return; }
+  if (el.closest?.('.main-edit')) { S.linkDraft = el.value; return; }
   if (el.id === 'cedit') { S.editDraft = el.value; return; }
   if (el.closest?.('.qadd') && el.name === 'title') { S.qaddDraft = el.value; return; }
   const id = S.route.task; const field = el.dataset.field;
   if (!id || !field) return;
   if (field === 'title') { autoGrow(el); queueSave(id, 'title', el.value, 900); }
   if (field === 'description') queueSave(id, 'description', el.value);
-  if (field === 'copy_doc_url' || field === 'figma_url') queueSave(id, field, el.value, 1200);
 });
 
 document.addEventListener('change', async (e) => {
@@ -2103,7 +2162,7 @@ document.addEventListener('change', async (e) => {
   if (el.dataset.role) {
     const { error } = await sb.from('profiles').update({ role: el.value }).eq('id', el.dataset.role);
     if (error) toast(errMsg(error), { error: true }); else toast('Role updated');
-    await reloadProfiles().catch(() => {}); render(); return;
+    await reloadProfiles().catch(() => {}); repaint(); return;
   }
   const id = S.route.task; if (!id) return;
   const t = getTask(id); if (!t) return;
@@ -2116,7 +2175,7 @@ document.addEventListener('change', async (e) => {
   if (field === 'brand_id') await updateTask(id, { brand_id: el.value });
   if (field === 'priority') await updateTask(id, { priority: el.value || null });
   if (field === 'category') await updateTask(id, { category: el.value || null });
-  if (field === 'due_date') { clearTimeout(S.dateTimer); S.dateTimer = setTimeout(() => { if (el.value && el.value.slice(0, 4) < '2000') return; updateTask(id, { due_at: el.value ? `${el.value}T12:00:00Z` : null }); }, 700); }
+  if (field === 'due_date') { const v = el.value; saveSoon(id + ':due', () => { if (v && v.slice(0, 4) < '2000') return; updateTask(id, { due_at: v ? `${v}T12:00:00Z` : null }); }); }
   if (field === 'type') {
     const patch = { type: el.value };
     if (!typeOf(el.value).needs_design && statusOf(t.status).design_only) patch.status = 'upload_to_klaviyo';
@@ -2124,26 +2183,25 @@ document.addEventListener('change', async (e) => {
     if (patch.status) toast('No design needed, so it moved to Upload to Klaviyo');
   }
   if (field === 'send_date' || field === 'send_time') {
-    clearTimeout(S.dateTimer);
-    S.dateTimer = setTimeout(() => {
-      const d = document.querySelector('[data-field="send_date"]')?.value; const tm = document.querySelector('[data-field="send_time"]')?.value || '';
-      if (d === undefined || (d && d.slice(0, 4) < '2000')) return;   // half-typed year
-      updateTask(id, fromInputs(d, tm));
-    }, 700);
+    const pair = el.closest('.time-pair');
+    const d = pair.querySelector('[data-field="send_date"]').value; const tm = pair.querySelector('[data-field="send_time"]').value || '';
+    saveSoon(id + ':send', () => { if (d && d.slice(0, 4) < '2000') return; updateTask(id, fromInputs(d, tm)); });   // under 2000 = half-typed year
   }
 });
+const dateSaves = new Map();
+function saveSoon(key, run) { clearTimeout(dateSaves.get(key)); dateSaves.set(key, setTimeout(() => { dateSaves.delete(key); run(); }, 700)); }
 
 document.addEventListener('focusout', (e) => {
   const f = e.target.dataset?.field; const id = S.route.task;
   if (!id || !f) return;
   const key = id + ':' + f;
   if (pending.has(key)) { const p = pending.get(key); clearTimeout(p.timer); pending.delete(key); saveField(p.id, p.field, p.value); }
-  if (f === S.editLink) { S.editLink = null; setTimeout(scheduleRender, 50); }
 });
 
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
   if (e.key === 'Escape') {
+    if (e.target.closest?.('.main-edit')) { S.editLink = null; S.linkDraft = undefined; render(); return; }
     if (e.target.matches?.('#cbody, .drawer textarea, .drawer input')) { e.target.blur(); return; }
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
     else if (S.qadd) { S.qadd = null; render(); }
@@ -2155,12 +2213,14 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('submit', async (e) => {
+  if (e.target.dataset.linkform) { e.preventDefault(); await saveLink(e.target.dataset.linkform, e.target.elements.url.value); return; }
   if (e.target.dataset.qform) { e.preventDefault(); await quickAdd(e.target); return; }
   if (e.target.id !== 'cform') return;
   e.preventDefault();
   const ta = document.getElementById('cbody'); const body = ta.value.trim();
-  if (!body && !S.cfiles.length) return;
-  const btn = e.target.querySelector('button[type=submit]'); if (btn.disabled) return; btn.disabled = true;
+  if ((!body && !S.cfiles.length) || S.sending) return;
+  S.sending = true;
+  const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true;
   const taskId = S.route.task; const files = [...S.cfiles]; const done = [];
   try {
     if (files.length) { toast('Uploading…'); await uploadAttachments(taskId, files, done); }
@@ -2169,9 +2229,9 @@ document.addEventListener('submit', async (e) => {
   } catch (ex) {
     if (done.length) sb.storage.from('attachments').remove(done.map((f) => f.path));
     toast('Comment not sent: ' + errMsg(ex), { error: true });
-    btn.disabled = false; return;
+    S.sending = false; btn.disabled = false; return;
   }
-  btn.disabled = false;
+  S.sending = false; btn.disabled = false;
   if (S.route.task !== taskId) return;
   ta.value = ''; S.cdraft = ''; S.cfiles = []; renderDrawerExtras(); loadTaskExtras(taskId);
 });

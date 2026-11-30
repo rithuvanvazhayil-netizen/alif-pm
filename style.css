@@ -724,3 +724,14 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .review-row .rw.late { color: #e5484d; }
 .review-badge { font-style: normal; font-size: 11px; font-weight: 700; line-height: 17px; min-width: 17px; padding: 0 5px; margin-left: 6px; border-radius: 9px; background: #e93d82; color: #fff; display: inline-block; text-align: center; }
 @media (max-width: 700px) { .review-row .rb { display: none; } }
+
+/* edit a task's Copy doc / Figma link right where the button is */
+.main-slot { position: relative; display: flex; min-width: 0; }
+.main-slot > .main-link { flex: 1; min-width: 0; }
+.main-slot > a.main-link { padding-left: 14px; padding-right: 72px; white-space: nowrap; }
+.link-edit { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+.link-edit:hover, .link-edit:focus-visible { background: var(--hover); color: var(--text); }
+.link-edit svg { width: 13px; height: 13px; }
+.main-edit { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.main-edit .input { flex: 1; min-width: 0; }
+@media (max-width: 600px) { .main-edit { flex-wrap: wrap; } }
