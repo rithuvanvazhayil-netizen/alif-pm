@@ -281,8 +281,9 @@ function taskLink(id) {
   const brand = getTask(id)?.brand_id;
   return `${location.origin}${location.pathname}#/${brand ? 'brand/' + brand : 'all'}/t/${id}`;
 }
-async function copyTaskLink(id) {
-  const url = taskLink(id);
+const brandLink = (id) => `${location.origin}${location.pathname}#/brand/${id}`;
+const copyTaskLink = (id) => copyLink(taskLink(id));
+async function copyLink(url) {
   try { await navigator.clipboard.writeText(url); toast('Link copied. Paste it anywhere.'); }
   catch { prompt('Copy this link:', url); }
 }
@@ -1502,6 +1503,7 @@ function renderMain() {
     title = b.name;
     const ext = (u, label, strong) => { const s = safeUrl(u); return s ? `<a class="ext ${strong ? 'strong' : ''}" href="${esc(s)}" target="_blank" rel="noopener">${strong ? ICON.notion : ''}${label} ↗</a>` : ''; };
     sub = `<span class="badge">${b.brand_group === 'ltv' ? 'LTV Lab' : b.brand_group === 'other' ? 'Other' : 'Main brand'}</span>${ext(b.notion_url, 'Notion brain', true) || '<span>No Notion link yet</span>'}${safeUrl(b.copy_dir_url) ? `<a class="ext strong" href="${esc(safeUrl(b.copy_dir_url))}" target="_blank" rel="noopener">${ICON.lines}Email copy directory ↗</a>` : ''}${ext(b.figma_url, 'Figma file')}${ext(b.website_url, 'Website')}${ext(b.klaviyo_url, 'Klaviyo')}${ext(b.calendar_url, 'Calendar')}
+      <a href="#/brand/${b.id}" class="ext strong" data-act="copyBrandLink" data-id="${b.id}" title="Copy a link to this brand's tasks">${ICON_LINK}Copy link</a>
       ${isAdmin() ? `<a href="#" class="ext" data-act="brandMenu" data-id="${b.id}">Brand options</a>` : ''}`;
   }
   top.innerHTML = `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
@@ -1938,6 +1940,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'menu') { const open = document.getElementById('side').classList.toggle('open'); document.body.classList.toggle('side-open', open); }
       else if (act === 'older') { a.disabled = true; await loadOlderDone(); render(); }
       else if (act === 'copyLink') await copyTaskLink(id);
+      else if (act === 'copyBrandLink') await copyLink(brandLink(id));
       else if (act === 'archiveTask') { closeTask(); await archiveTasks([id]); }
       else if (act === 'restoreTask') { await restoreTasks([id]); }
       else if (act === 'deleteTask') { await deleteTasks([id]); }
