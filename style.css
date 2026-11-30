@@ -682,3 +682,16 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 
 /* new version notice */
 .update-bar { position: fixed; z-index: 60; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 9px 10px 9px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line2); box-shadow: 0 10px 30px var(--shadow); font-size: 13.5px; white-space: nowrap; }
+
+/* copy a task's link */
+.copy-link { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; opacity: 0; }
+.copy-link svg, .link-main svg { width: 15px; height: 15px; }
+.copy-link:hover { color: var(--text); background: var(--hover); }
+.row:hover .copy-link, .card:hover .copy-link, .copy-link:focus-visible { opacity: 1; }
+.card { position: relative; }
+.card .copy-link { position: absolute; top: 6px; right: 6px; background: var(--panel); box-shadow: 0 0 0 1px var(--line2); }
+.link-main { display: inline-flex; align-items: center; gap: 6px; }
+@media (hover: none) { .copy-link { display: none; } }
+.row .copy-link { display: none; margin: 0 -6px; }
+.row:hover .copy-link { display: inline-flex; }
+@media (hover: none) { .row:hover .copy-link { display: none; } }

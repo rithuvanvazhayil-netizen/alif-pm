@@ -275,6 +275,16 @@ function parseRoute() {
 const basePath = () => '#/' + S.route.page + (S.route.id ? '/' + S.route.id : '');
 function go(hash) { if (location.hash === hash) onRoute(); else location.hash = hash; }
 function openTask(id) { go(basePath() + '/t/' + id); }
+// A shared link always opens the task inside its brand, whichever screen it was copied from.
+function taskLink(id) {
+  const brand = getTask(id)?.brand_id;
+  return `${location.origin}${location.pathname}#/${brand ? 'brand/' + brand : 'all'}/t/${id}`;
+}
+async function copyTaskLink(id) {
+  const url = taskLink(id);
+  try { await navigator.clipboard.writeText(url); toast('Link copied. Paste it anywhere.'); }
+  catch { prompt('Copy this link:', url); }
+}
 function closeTask() { flushPending(); go(basePath()); }
 let lastTask = null;
 function resetFilters() { Object.assign(S.f, { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' }); }
@@ -439,6 +449,8 @@ function render() {
 }
 
 // ---- small icons
+const ICON_LINK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5l3-3"/><path d="M7 4.5l1.2-1.2a2.6 2.6 0 0 1 3.7 3.7L10.7 8.2"/><path d="M9 11.5l-1.2 1.2a2.6 2.6 0 0 1-3.7-3.7L5.3 7.8"/></svg>';
+const linkBtn = (t) => `<button class="copy-link" data-act="copyLink" data-id="${t.id}" title="Copy link to this task" aria-label="Copy link to this task">${ICON_LINK}</button>`;
 const ICON = {
   clip: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13 7.5l-5 5a3 3 0 01-4.3-4.2l5.4-5.4a2 2 0 012.9 2.8l-5.3 5.4a1 1 0 01-1.5-1.4l4.8-4.9"/></svg>',
   clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg>',
@@ -1537,6 +1549,7 @@ function listView(list) {
       <button class="pick" data-pick="${t.id}" aria-label="Select task"></button>
       ${dot(t, !arch)}
       <span class="title" title="${esc(t.title)}">${esc(cleanTitle(t))}</span>
+      ${linkBtn(t)}
       ${kind(t)}${flag(t.priority)}
       <span class="meta">
         ${showBrand ? `<span class="brand">${brandLogo(brandOf(t.brand_id), 16)}<span>${esc(brandOf(t.brand_id)?.name || '')}</span></span>` : ''}
@@ -1560,7 +1573,7 @@ function boardView(list) {
         ${kind(t)}
         <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
         ${S.route.page === 'brand' ? '' : `<span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>`}
-        ${cardFoot(t)}</div>`; }).join('')}</div>
+        ${cardFoot(t)}${linkBtn(t)}</div>`; }).join('')}</div>
       ${qaddRow('s:' + s.key)}</div>`;
   }).join('')}</div>`;
 }
@@ -1600,7 +1613,7 @@ function renderDrawer() {
   <div class="drawer" role="dialog" aria-label="Task">
     <div class="drawer-head">
       <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
-      <button class="btn small ghost" data-act="copyLink" data-id="${t.id}">Copy link</button>
+      <button class="btn small link-main" data-act="copyLink" data-id="${t.id}">${ICON_LINK}Copy link</button>
       <button class="btn small ghost" data-act="dupTask" data-id="${t.id}">Duplicate</button>
       ${!isAdmin() ? '' : t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
       ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
@@ -1923,7 +1936,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'signout') { flushPending(); await sb.auth.signOut(); }
       else if (act === 'menu') { const open = document.getElementById('side').classList.toggle('open'); document.body.classList.toggle('side-open', open); }
       else if (act === 'older') { a.disabled = true; await loadOlderDone(); render(); }
-      else if (act === 'copyLink') { await navigator.clipboard.writeText(location.href); toast('Link copied'); }
+      else if (act === 'copyLink') await copyTaskLink(id);
       else if (act === 'archiveTask') { closeTask(); await archiveTasks([id]); }
       else if (act === 'restoreTask') { await restoreTasks([id]); }
       else if (act === 'deleteTask') { await deleteTasks([id]); }
