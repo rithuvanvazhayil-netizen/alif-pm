@@ -1603,7 +1603,7 @@ function renderDrawer() {
     if (x === document.activeElement || pending.has(id + ':' + x.dataset.field)) keepVals[x.dataset.field] = x.value;
   });
   const wasEditing = el.dataset.task === id && S.editDesc;
-  if (el.dataset.task !== id) { S.editDesc = false; S.editLink = null; }
+  if (el.dataset.task !== id) { S.editDesc = false; S.editLink = null; S.moreDesc = false; }
   if (el.dataset.task !== id) { const fresh = !el.dataset.task; el.className = fresh ? 'opening' : ''; if (fresh) { clearTimeout(renderDrawer.t); renderDrawer.t = setTimeout(() => { el.className = ''; }, 450); } }
   el.dataset.task = id;
   const b = brandOf(t.brand_id); const next = nextStatus(t); const st = statusOf(t.status);
@@ -1612,52 +1612,64 @@ function renderDrawer() {
   const qlink = (u, label, icon) => { const s = safeUrl(u); return s ? `<a class="qlink" href="${esc(s)}" target="_blank" rel="noopener">${icon || ''}${label}<span style="color:var(--faint)">↗</span></a>` : ''; };
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
   const short = cleanTitle(t);
+  const long = String(t.description || '').length > 700 || String(t.description || '').split('\n').length > 14;
   el.innerHTML = `<div class="drawer-bg" data-act="closeTask"></div>
   <div class="drawer" role="dialog" aria-label="Task">
     <div class="drawer-head">
-      <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
+      <span class="crumb"><button class="status-btn pill" style="--c:${esc(st.color)}" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}<span class="caret">▾</span></button><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
       <button class="btn small link-main" data-act="copyLink" data-id="${t.id}">${ICON_LINK}Copy link</button>
       <button class="btn small ghost" data-act="dupTask" data-id="${t.id}">Duplicate</button>
       ${!isAdmin() ? '' : t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
       ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
       <button class="btn small ghost" data-act="closeTask">Close</button></div>
+    ${t.cover_path ? `<div class="cover-banner">${coverUrl(t.cover_path) ? `<a href="${esc(coverUrl(t.cover_path))}" target="_blank" rel="noopener" title="Open full size"><img src="${esc(coverUrl(t.cover_path))}" alt="Design preview"></a>` : '<span>Loading preview…</span>'}<button class="btn small" data-act="removeCover" data-id="${t.id}">Remove</button></div>` : ''}
     <div class="drawer-cols">
     <div class="drawer-body t-main">
       ${t.archived ? `<div class="banner" style="margin:0 0 14px">This task is archived. ${isAdmin() ? 'Restore it to bring it back to the lists.' : 'Ask your admin if it should come back.'}</div>` : ''}
-      <h1 class="title-show">${esc(short)}</h1>
-      <div class="tag-row">
-        <select class="tag-pick ${TYPE_TAG[t.type]?.[1] || ''}" data-field="type" title="Type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
-        <select class="tag-pick ${t.category === 'flow' ? 'tag-flow' : ''}" data-field="category" title="Campaign or flow">${opt('campaign', 'Campaign', t.category || '')}${opt('flow', 'Flow', t.category || '')}${opt('', 'Not an email', t.category || '')}</select>
-        ${labelsOf(t).map((l) => `<button class="tag label" style="--l:${safeColor(l.color)}" data-act="toggleTag" data-id="${l.id}" title="Remove this tag">${esc(l.name)} ✕</button>`).join('')}
-        <button class="tag add" data-act="tagMenu">+ Tag</button>
+      <div class="t-title">
+        <button class="done-ring ${st.is_done ? 'on' : ''}" data-act="toggleDone" data-id="${t.id}" title="${st.is_done ? 'Completed. Click to reopen' : 'Mark complete'}" aria-label="${st.is_done ? 'Reopen task' : 'Mark complete'}"></button>
+        <h1 class="title-show">${esc(short)}</h1>
       </div>
 
-      <div class="next-row">
-        <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}</button>
-        ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
+      <div class="t-indent">
+        <div class="act-row">
+          ${next ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">Move to ${esc(statusOf(next).label)} →</button>` : ''}
+          ${qlink(t.copy_doc_url, 'Copy doc')}${t.figma_url ? qlink(t.figma_url, 'Figma design') : qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.copy_dir_url, 'Copy directory', ICON.lines)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}
+          <button class="qlink" data-act="pickCover">${ICON.image}${t.cover_path ? 'Replace preview' : 'Add design preview'}</button><input type="file" id="coverFile" accept="image/*" hidden>
+        </div>
+
+        <div class="f-label">Labels</div>
+        <div class="tag-row">
+          <select class="tag-pick ${TYPE_TAG[t.type]?.[1] || ''}" data-field="type" title="Type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
+          <select class="tag-pick ${t.category === 'flow' ? 'tag-flow' : ''}" data-field="category" title="Campaign or flow">${opt('campaign', 'Campaign', t.category || '')}${opt('flow', 'Flow', t.category || '')}${opt('', 'Not an email', t.category || '')}</select>
+          ${labelsOf(t).map((l) => `<button class="tag label" style="--l:${safeColor(l.color)}" data-act="toggleTag" data-id="${l.id}" title="Remove this tag">${esc(l.name)} ✕</button>`).join('')}
+          <button class="tag add" data-act="tagMenu">+ Tag</button>
+        </div>
+
+        <div class="field-grid two">
+          <div class="field-box"><div class="f-label">Send date</div><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
+          <div class="field-box"><div class="f-label">Assigned</div><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
+        </div>
       </div>
 
-      <div class="quick-links top">${qlink(t.copy_doc_url, 'Copy doc')}${t.figma_url ? qlink(t.figma_url, 'Figma design') : qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.copy_dir_url, 'Copy directory', ICON.lines)}${qlink(b?.klaviyo_url, 'Klaviyo')}${qlink(t.clickup_url, 'Old ClickUp task')}<button class="qlink" data-act="pickCover">${ICON.image}${t.cover_path ? 'Replace preview' : 'Add design preview'}</button><input type="file" id="coverFile" accept="image/*" hidden></div>
-
-      <div class="props">
-        <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
-        <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
-        <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
-        <div class="k">Work due</div><div class="v"><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
-        <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
-        <div class="k">Copy doc</div><div class="v">${linkField(t, 'copy_doc_url', 'Google Doc', 'Paste a Google Doc link')}</div>
-        <div class="k">Figma</div><div class="v">${linkField(t, 'figma_url', 'Figma file', 'Paste a Figma link')}</div>
-        <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
+      <div class="t-head">${ICON.lines}<span>Brief &amp; copy</span><button class="btn small" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
+      <div class="t-indent">
+        ${wasEditing
+          ? `<textarea class="input" data-field="description" data-keep="desc" placeholder="Brief, subject lines, copy, notes for the designer…">${esc(t.description)}</textarea>`
+          : `<div class="doc ${long && !S.moreDesc ? 'clipped' : ''}">${renderDoc(t.description)}</div>${long ? `<button class="show-more" data-act="moreDesc">${S.moreDesc ? 'Show less' : 'Show more'}</button>` : ''}`}
       </div>
 
-
-      ${t.cover_path ? `<div class="section-title">Design preview <button class="btn small ghost" data-act="removeCover" data-id="${t.id}">Remove</button></div>
-        <div class="preview">${coverUrl(t.cover_path) ? `<a href="${esc(coverUrl(t.cover_path))}" target="_blank" rel="noopener" title="Open full size"><img src="${esc(coverUrl(t.cover_path))}" alt="Design preview"></a>` : '<span>Loading preview…</span>'}</div>` : ''}
-
-      <div class="section-title">Brief &amp; copy <button class="btn small ghost" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
-      ${wasEditing
-        ? `<textarea class="input" data-field="description" data-keep="desc" placeholder="Brief, subject lines, copy, notes for the designer…">${esc(t.description)}</textarea>`
-        : `<div class="doc">${renderDoc(t.description)}</div>`}
+      <div class="t-head">${ICON_GRID}<span>Details</span></div>
+      <div class="t-indent">
+        <div class="field-grid">
+          <div><div class="f-label">Priority</div><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
+          <div><div class="f-label">Work due</div><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
+          <div><div class="f-label">Brand</div><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
+          <div class="wide"><div class="f-label">Copy doc</div>${linkField(t, 'copy_doc_url', 'Google Doc', 'Paste a Google Doc link')}</div>
+          <div class="wide"><div class="f-label">Figma</div>${linkField(t, 'figma_url', 'Figma file', 'Paste a Figma link')}</div>
+          <div class="full"><div class="f-label">Task name</div><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
+        </div>
+      </div>
     </div>
     <aside class="t-side" id="extras"></aside>
     </div>
@@ -1990,6 +2002,11 @@ document.addEventListener('click', async (e) => {
       } else if (act === 'resetPw') resetPwModal(id);
       else if (act === 'newPerson') personModal(null);
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; render(); document.querySelector(`[data-field="${S.editLink}"]`)?.focus(); }
+      else if (act === 'moreDesc') { S.moreDesc = !S.moreDesc; render(); }
+      else if (act === 'toggleDone') {
+        const t = getTask(id); const flow = flowFor(t);
+        await setStatus(id, statusOf(t.status).is_done ? flow[flow.length - 2].key : flow[flow.length - 1].key);
+      }
       else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
       else if (act === 'editPerson') personModal(id);
       else if (act === 'newTool') toolModal(null);
