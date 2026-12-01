@@ -72,7 +72,7 @@ async function start() {
   };
   allow.onclick = () => decide(true); deny.onclick = () => decide(false);
   show(el('h1', { textContent: 'Connect ' + (data.client?.name || 'an app') + '?' }),
-    el('p', { textContent: 'It will be able to see all tasks and brands, create and change tasks, and add comments, as you. It cannot delete anything or manage people.' }),
+    el('p', { textContent: 'It will be able to see, create, change and delete tasks (including your Personal board) and add comments, as you. It cannot delete brands or manage people.' }),
     el('p', { textContent: 'You will be sent back to: ' + (host || 'unknown') }), warn, allow, deny);
 }
 start();
