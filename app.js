@@ -20,6 +20,7 @@ const S = {
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   dashGroup: localStorage.getItem('pm.dashGroup') || 'main',
   comments: [], activity: [],
+  mine: false, mineList: [], myLinks: [], pdraft: '', pedit: null, pshowDone: false, plinks: false,   // the private Personal section
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
 };
@@ -160,6 +161,7 @@ async function loadAll() {
   ]);
   for (const r of [st, ty, pr, br]) if (r.error) throw r.error;
   S.statuses = st.data; S.types = ty.data; S.profiles = pr.data; S.brands = br.data;
+  await loadPersonal();
   const done = [...doneKeys()];
   const [open, recent] = await Promise.all([
     fetchAll(() => {
@@ -177,6 +179,86 @@ async function loadAll() {
   S.tasks = m;
   S.loaded = true;
   loadCommentCounts().then(scheduleRender).catch(() => {});
+}
+// Personal: a private to-do list and calendar. The database only answers its one owner.
+async function loadPersonal() {
+  try {
+    const a = await sb.from('personal_access').select('user_id');
+    S.mine = !a.error && (a.data || []).length > 0;
+    if (!S.mine) { S.mineList = []; S.myLinks = []; return; }
+    const [t, l] = await Promise.all([sb.from('personal_tasks').select('*').order('created_at'), sb.from('personal_links').select('*').order('position').order('name')]);
+    if (!t.error) S.mineList = t.data || [];
+    if (!l.error) S.myLinks = l.data || [];
+  } catch { S.mine = false; S.mineList = []; S.myLinks = []; }
+}
+const failed = (r) => { if (r.error) toast('Not saved: ' + errMsg(r.error), { error: true }); return !!r.error; };
+async function addPersonal(title) {
+  const r = await sb.from('personal_tasks').insert({ title, done: false }).select().single();
+  if (failed(r)) return false;
+  S.mineList = [...S.mineList, r.data]; render(); return true;
+}
+async function savePersonal(id, patch) {
+  const before = S.mineList.find((x) => x.id === id); if (!before) return;
+  S.mineList = S.mineList.map((x) => (x.id === id ? { ...x, ...patch } : x)); render();
+  const r = await sb.from('personal_tasks').update(patch).eq('id', id).select().maybeSingle();
+  if (failed(r)) { S.mineList = S.mineList.map((x) => (x.id === id ? before : x)); render(); }
+}
+async function removePersonal(id) {
+  const old = S.mineList.find((x) => x.id === id); if (!old) return;
+  const r = await sb.from('personal_tasks').delete().eq('id', id);
+  if (failed(r)) return;
+  S.mineList = S.mineList.filter((x) => x.id !== id); render();
+  toast('Deleted', { undo: async () => {
+    const back = await sb.from('personal_tasks').insert({ title: old.title, done: old.done, done_at: old.done_at, created_at: old.created_at }).select().single();
+    if (!failed(back)) { S.mineList = [...S.mineList, back.data].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))); render(); }
+  } });
+}
+// the agency toolkit: one click to everything, only on this private page
+const tone = (name) => [...String(name)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+function toolkit() {
+  const tile = (l) => {
+    const url = safeUrl(l.url);
+    const inner = `<span class="kicon" style="--h:${tone(l.name)}">${esc((l.name.trim()[0] || '?').toUpperCase())}</span><span class="kname">${esc(l.name)}</span>`;
+    if (S.plinks || !url) return `<button class="ktile ${url ? '' : 'empty'}" data-act="klink" data-id="${l.id}" title="${url ? 'Edit this link' : 'Add the link'}">${inner}<span class="khint">${url ? 'Edit' : 'Add link'}</span></button>`;
+    return `<a class="ktile" href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>`;
+  };
+  return `<div class="phead kit">Agency toolkit<button class="btn small ghost" data-act="klinks">${S.plinks ? 'Done' : 'Edit'}</button></div>
+    <div class="kgrid">${S.myLinks.map(tile).join('')}${S.plinks || !S.myLinks.length ? '<button class="ktile empty" data-act="klink" data-id="">+ Add link</button>' : ''}</div>`;
+}
+function linkModal(id) {
+  const l = S.myLinks.find((x) => x.id === id) || {};
+  modal(`<h3>${l.id ? 'Edit link' : 'Add link'}</h3>
+    <label class="field"><span>Name</span><input class="input" name="name" maxlength="60" required value="${esc(l.name || '')}"></label>
+    <label class="field"><span>Link</span><input class="input" name="url" placeholder="https://…" value="${esc(l.url || '')}"></label>
+    ${l.id ? '<label style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="checkbox" name="remove"> Remove this link</label>' : ''}`,
+  async (fd) => {
+    const name = String(fd.get('name') || '').trim(); const url = String(fd.get('url') || '').trim();
+    if (!name) return 'Name is required.';
+    if (!isUrlOrEmpty(url)) return 'Links must start with https://';
+    const r = l.id && fd.get('remove') === 'on' ? await sb.from('personal_links').delete().eq('id', l.id)
+      : l.id ? await sb.from('personal_links').update({ name, url: url || null }).eq('id', l.id)
+        : await sb.from('personal_links').insert({ name, url: url || null, position: S.myLinks.length + 1 });
+    if (r.error) throw r.error;
+    await loadPersonal(); render();
+  });
+}
+function personalPage() {
+  const todo = S.mineList.filter((t) => !t.done);
+  const done = S.mineList.filter((t) => t.done).sort((a, b) => String(b.done_at).localeCompare(String(a.done_at)));
+  const row = (t) => `<li class="ptask ${t.done ? 'done' : ''}">
+    <button class="pcheck" data-act="ptoggle" data-id="${t.id}" aria-label="${t.done ? 'Move back to To-do' : 'Mark complete'}" title="${t.done ? 'Move back to To-do' : 'Mark complete'}">${t.done ? '✓' : ''}</button>
+    ${S.pedit === t.id
+      ? `<form class="pedit" data-pedit="${t.id}"><input class="input" name="title" data-keep="pedit" maxlength="500" value="${esc(t.title)}" autocomplete="off"><button class="btn small primary" type="submit">Save</button><button class="btn small ghost" type="button" data-act="pcancel">Cancel</button></form>`
+      : `<button class="ptitle" data-act="pstartEdit" data-id="${t.id}" title="Click to edit">${esc(t.title)}</button><button class="pdel" data-act="pdelete" data-id="${t.id}" aria-label="Delete task" title="Delete">✕</button>`}</li>`;
+  return `<div class="personal">
+    ${toolkit()}
+    <div class="phead">My tasks</div>
+    <form id="padd"><input class="input" name="title" data-keep="padd" maxlength="500" placeholder="Add a task, then press Enter" autocomplete="off" aria-label="New personal task"></form>
+    <div class="phead">To-do <span>${todo.length}</span></div>
+    ${todo.length ? `<ul class="plist">${todo.map(row).join('')}</ul>` : '<p class="pempty">Nothing to do.</p>'}
+    <button class="phead toggle" data-act="pshowDone" aria-expanded="${S.pshowDone}">${S.pshowDone ? '▾' : '▸'} Complete <span>${done.length}</span></button>
+    ${S.pshowDone && done.length ? `<ul class="plist">${done.map(row).join('')}</ul>` : ''}
+  </div>`;
 }
 async function loadLabels() {
   const { data } = await sb.from('labels').select('*').order('name');
@@ -302,7 +384,7 @@ function parseRoute() {
   const [path, task] = raw.split('/t/');
   const home = isAdmin() ? 'today' : 'mine';   // designers land on their own tasks
   const [page, id] = (path || home).split('/');
-  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard'];
+  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'personal'];
   S.route = { page: pages.includes(page) ? page : home, id: id || null, task: task || null };
 }
 const basePath = () => '#/' + S.route.page + (S.route.id ? '/' + S.route.id : '');
@@ -793,6 +875,7 @@ const ICON_SUN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" str
 // sidebar icons
 const svg = (d) => `<svg class="nav-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const NAV_IC = {
+  lock: svg('<rect x="3.5" y="7" width="9" height="6.500" rx="1.500"/><path d="M5.500 7V5.500a2.500 2.500 0 015 0V7"/>'),
   soon: svg('<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>'),
   mine: svg('<circle cx="8" cy="5.4" r="2.7"/><path d="M3 13.5c.6-2.7 2.6-4 5-4s4.4 1.3 5 4"/>'),
   all: svg('<path d="M6 4h8M6 8h8M6 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01"/>'),
@@ -1462,6 +1545,7 @@ function renderSide() {
       ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)}
       ${nav('#/mine', isAdmin() && toReview().length ? `My tasks <i class="review-badge" title="Emails waiting for your review">${toReview().length}</i>` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
       ${nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)}
+      ${S.mine ? nav('#/personal', 'Personal', S.mineList.filter((t) => !t.done).length || '', r.page === 'personal', NAV_IC.lock) : ''}
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
@@ -1547,6 +1631,14 @@ function renderMain() {
   if (view !== lastView) {
     lastView = view; content.classList.remove('enter'); void content.offsetWidth; content.classList.add('enter');
     clearTimeout(renderMain.t); renderMain.t = setTimeout(() => content.classList.remove('enter'), 600);
+  }
+  if (r.page === 'personal') {
+    if (!S.mine) { go('#/mine'); return; }
+    paint(top, `<div class="topbar">${menu}<h2>Personal</h2><span class="spacer"></span></div>
+      <div class="subline"><span>Only you can see this.</span></div>`);
+    paint(content, personalPage());
+    const box = content.querySelector('#padd input'); if (box && box.value !== S.pdraft) box.value = S.pdraft;
+    return;
   }
   if (r.page === 'team') { paint(top, `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`); paint(content, teamPage()); return; }
   if (r.page === 'brands') {
@@ -2089,6 +2181,13 @@ document.addEventListener('click', async (e) => {
       } else if (act === 'resetPw') resetPwModal(id);
       else if (act === 'newPerson') personModal(null);
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
+      else if (act === 'ptoggle') { const t = S.mineList.find((x) => x.id === id); if (t) await savePersonal(id, { done: !t.done, done_at: t.done ? null : new Date().toISOString() }); }
+      else if (act === 'pstartEdit') { S.pedit = id; render(); document.querySelector('.pedit input')?.focus(); }
+      else if (act === 'pcancel') { S.pedit = null; render(); }
+      else if (act === 'pdelete') await removePersonal(id);
+      else if (act === 'pshowDone') { S.pshowDone = !S.pshowDone; render(); }
+      else if (act === 'klinks') { S.plinks = !S.plinks; render(); }
+      else if (act === 'klink') linkModal(id);
       else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
       else if (act === 'needsChanges') { await setStatus(id, 'design_needed'); document.querySelector('#extras textarea')?.focus(); toast('Back to Design needed. Write what to change in the comments.'); }
       else if (act === 'moreDetails') { S.moreOpen = !S.moreOpen; render(); }
@@ -2136,6 +2235,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.f === 'q') { S.f.q = el.value; scheduleRender(); return; }
   if (el.id === 'cbody') { S.cdraft = el.value; return; }
+  if (el.closest?.('#padd')) { S.pdraft = el.value; return; }
   if (el.closest?.('.main-edit')) { S.linkDraft = el.value; return; }
   if (el.id === 'cedit') { S.editDraft = el.value; return; }
   if (el.closest?.('.qadd') && el.name === 'title') { S.qaddDraft = el.value; return; }
@@ -2201,6 +2301,7 @@ document.addEventListener('focusout', (e) => {
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
   if (e.key === 'Escape') {
+    if (e.target.closest?.('.pedit')) { S.pedit = null; render(); return; }
     if (e.target.closest?.('.main-edit')) { S.editLink = null; S.linkDraft = undefined; render(); return; }
     if (e.target.matches?.('#cbody, .drawer textarea, .drawer input')) { e.target.blur(); return; }
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
@@ -2213,6 +2314,14 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'padd') {
+    e.preventDefault();
+    const input = e.target.elements.title; const title = input.value.trim(); if (!title || S.padding) return;
+    S.padding = true; S.pdraft = ''; input.value = '';
+    if (!await addPersonal(title)) { S.pdraft = title; const x = document.querySelector('#padd input'); if (x) x.value = title; }
+    S.padding = false; document.querySelector('#padd input')?.focus(); return;
+  }
+  if (e.target.dataset.pedit) { e.preventDefault(); const v = e.target.elements.title.value.trim(); const id = e.target.dataset.pedit; S.pedit = null; if (v) await savePersonal(id, { title: v }); else render(); return; }
   if (e.target.dataset.linkform) { e.preventDefault(); await saveLink(e.target.dataset.linkform, e.target.elements.url.value); return; }
   if (e.target.dataset.qform) { e.preventDefault(); await quickAdd(e.target); return; }
   if (e.target.id !== 'cform') return;
@@ -2298,7 +2407,7 @@ const RUNNING = {
   css: new URL(document.querySelector('link[rel=stylesheet]')?.href || location.href).searchParams.get('v') || '',
 };
 let updateReady = false; let checkedAt = 0;
-const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.cfiles.length || S.editComment || S.route.task || S.qadd
+const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || S.pedit || S.cfiles.length || S.editComment || S.route.task || S.qadd
   || document.getElementById('modal')?.innerHTML || document.activeElement?.matches?.('input, textarea, select'));
 async function checkForUpdate() {
   if (updateReady || !RUNNING.app || Date.now() - checkedAt < 60000) return;
@@ -2347,7 +2456,7 @@ if (!configured) renderSetup();
 else {
   sb.auth.onAuthStateChange((event) => {
     if (event === 'SIGNED_IN' && !S.loaded) boot();
-    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); renderAuth(); }
+    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); S.mine = false; S.mineList = []; S.myLinks = []; S.pdraft = ''; renderAuth(); }
   });
   boot();
 }

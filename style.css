@@ -735,3 +735,33 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .main-edit { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .main-edit .input { flex: 1; min-width: 0; }
 @media (max-width: 600px) { .main-edit { flex-wrap: wrap; } }
+
+/* Personal: private to-do list and calendar */
+.personal { max-width: 680px; padding-top: 16px; }
+.personal #padd .input { width: 100%; }
+.phead { display: flex; gap: 8px; align-items: center; margin: 24px 0 6px; font-weight: 650; font-size: 13.5px; }
+.phead span { color: var(--faint); font-weight: 500; }
+.phead.toggle { border: 0; background: none; color: var(--text); padding: 0; font-family: inherit; cursor: pointer; }
+.plist { list-style: none; margin: 0; padding: 0; }
+.ptask { display: flex; align-items: center; gap: 12px; padding: 4px 2px; border-bottom: 1px solid var(--line); min-height: 46px; }
+.pcheck { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line2); background: transparent; color: var(--on-text); font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
+.pcheck:hover { border-color: var(--text); }
+.ptask.done .pcheck { background: #30a46c; border-color: #30a46c; color: #fff; }
+.ptitle { flex: 1; min-width: 0; text-align: left; border: 0; background: none; color: var(--text); font: inherit; padding: 6px 0; overflow-wrap: anywhere; cursor: text; }
+.ptask.done .ptitle { color: var(--faint); text-decoration: line-through; }
+.pdel { border: 0; background: none; color: var(--faint); cursor: pointer; padding: 6px 8px; border-radius: 6px; opacity: 0; }
+.ptask:hover .pdel, .pdel:focus-visible { opacity: 1; }
+.pdel:hover { background: var(--hover); color: var(--text); }
+@media (hover: none) { .pdel { opacity: 1; } }
+.pedit { flex: 1; display: flex; gap: 8px; min-width: 0; }
+.pedit .input { flex: 1; min-width: 0; }
+.pempty { color: var(--faint); margin: 8px 0; }
+.personal { max-width: 760px; }
+.phead.kit { justify-content: space-between; margin-top: 4px; }
+.kgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px; }
+.ktile { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); color: var(--text); font: inherit; font-weight: 500; text-align: left; text-decoration: none; cursor: pointer; min-width: 0; }
+.ktile:hover { background: var(--hover); border-color: var(--line2); }
+.ktile.empty { border-style: dashed; background: transparent; color: var(--muted); }
+.kicon { flex: none; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; font-weight: 650; background: hsl(var(--h) 55% 45%); color: #fff; }
+.kname { flex: 1; min-width: 0; line-height: 1.3; }
+.khint { flex: none; font-size: 11.5px; color: var(--faint); font-weight: 500; }
