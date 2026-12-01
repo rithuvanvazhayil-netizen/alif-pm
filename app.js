@@ -20,7 +20,7 @@ const S = {
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   dashGroup: localStorage.getItem('pm.dashGroup') || 'main',
   comments: [], activity: [],
-  mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, pdrag: null, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
+  mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
 };
@@ -264,7 +264,7 @@ const qaddP = (key) => (S.padd === key ? `<form class="qadd" data-pform="${key}"
   : `<button class="add-row" data-act="padd" data-id="${key}">+ Add task</button>`);
 const listMore = (key) => `<button class="list-more" data-act="pmenu" data-id="${key}" title="List options" aria-label="List options">⋯</button>`;
 function personalBoard() {
-  const card = (t) => `<div class="card pcard ${t.done ? 'done' : ''} ${S.psel.has(t.id) ? 'picked' : ''}" data-pcard="${t.id}" data-act="popen" data-id="${t.id}" draggable="true">
+  const card = (t) => `<div class="card pcard ${t.done ? 'done' : ''} ${S.psel.has(t.id) ? 'picked' : ''}" data-drag="${t.id}" data-act="popen" data-id="${t.id}">
       ${pcheck(t)}${prioTag(t) ? `<span class="tags">${prioTag(t)}</span>` : ''}
       <div class="t ptitle">${esc(t.title)}</div>
       ${t.due_date || t.notes ? `<div class="cfoot">${dueChip(t)}${t.notes ? `<span class="ci" title="Has details">${ICON.lines}</span>` : ''}</div>` : ''}${plinkBtn(t)}</div>`;
@@ -296,8 +296,8 @@ function personalCalendar() {
   return `<div class="cal-head"><button class="btn small ghost" data-act="pcalNav" data-id="-1">‹</button><b>${esc(m0.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</b><button class="btn small ghost" data-act="pcalNav" data-id="1">›</button><button class="btn small ghost" data-act="pcalNav" data-id="0">Today</button>
       <span class="cal-note">${undated ? `${undated} task${undated > 1 ? 's' : ''} without a due date are not shown` : ''}</span></div>
     <div class="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
-    ${weeks.map((d) => { const k = ymd(d); return `<div class="cday ${k === ymd(new Date()) ? 'today' : ''} ${d.getMonth() !== m0.getMonth() ? 'out' : ''}" data-pday="${k}"><div class="cnum"><span>${d.getDate()}</span></div>
-      ${list.filter((t) => t.due_date === k).map((t) => `<div class="cchip ${pLate(t) ? 'is-late' : ''} ${t.done ? 'pdone' : ''}" data-pcard="${t.id}" data-act="popen" data-id="${t.id}" draggable="true" title="${esc(t.title)}"><span>${esc(t.title)}</span></div>`).join('')}</div>`; }).join('')}</div>`;
+    ${weeks.map((d) => { const k = ymd(d); return `<div class="cday ${k === ymd(new Date()) ? 'today' : ''} ${d.getMonth() !== m0.getMonth() ? 'out' : ''}" data-drop-date="${k}"><div class="cnum"><span>${d.getDate()}</span></div>
+      ${list.filter((t) => t.due_date === k).map((t) => `<div class="cchip ${pLate(t) ? 'is-late' : ''} ${t.done ? 'pdone' : ''}" data-drag="${t.id}" data-act="popen" data-id="${t.id}" title="${esc(t.title)}"><span>${esc(t.title)}</span></div>`).join('')}</div>`; }).join('')}</div>`;
 }
 function personalMain() {
   if (S.ptab === 'archived') return personalList();
@@ -499,28 +499,15 @@ async function pact(act, id, el) {
   else return false;
   return true;
 }
-// drag a card to the other column, up or down within a column, or onto another day
-const pSpot = (e) => (S.pdrag ? e.target.closest?.('[data-pcol], [data-pday]') : null);
-document.addEventListener('dragstart', (e) => { const c = e.target.closest?.('[data-pcard]'); if (!c) return; S.pdrag = c.dataset.pcard; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', S.pdrag); });
-document.addEventListener('dragover', (e) => { const spot = pSpot(e); if (!spot) return; e.preventDefault(); spot.classList.add('drop'); });
-document.addEventListener('dragleave', (e) => { const spot = pSpot(e); if (spot && !spot.contains(e.relatedTarget)) spot.classList.remove('drop'); });
-document.addEventListener('dragend', () => { S.pdrag = null; document.querySelectorAll('[data-pcol].drop, [data-pday].drop').forEach((c) => c.classList.remove('drop')); });
-document.addEventListener('drop', async (e) => {
-  const spot = pSpot(e); if (!spot) return; e.preventDefault();
-  const t = pget(S.pdrag); S.pdrag = null; spot.classList.remove('drop'); if (!t) return;
-  if (spot.dataset.pday) { if (t.due_date !== spot.dataset.pday) await psave([t.id], { due_date: spot.dataset.pday }); return; }
-  const done = spot.dataset.pcol === 'done';
-  const over = e.target.closest?.('[data-pcard]');
-  if (!over) { if (t.done !== done) await psave([t.id], doneFields(done)); return; }
-  if (over.dataset.pcard === t.id) return;
-  const ids = psorted(done).map((x) => x.id).filter((x) => x !== t.id);
-  const r = over.getBoundingClientRect();
-  ids.splice(ids.indexOf(over.dataset.pcard) + (e.clientY < r.top + r.height / 2 ? 0 : 1), 0, t.id);
-  if (t.done !== done) await psave([t.id], doneFields(done), true);
-  for (const [i, x] of ids.entries()) pput({ ...pget(x), sort_order: i + 1 });
+// a Personal card was dropped into a column: save its status and the order on screen
+async function pplace(id, done, ids) {
+  const t = pget(id); if (!t) return;
+  if (t.done !== done) pput({ ...t, ...doneFields(done) });
+  ids.forEach((x, i) => pput({ ...pget(x), sort_order: i + 1 }));
   render();
-  for (const [i, x] of ids.entries()) { const res = await sb.from('personal_tasks').update({ sort_order: i + 1 }).eq('id', x); if (failed(res)) break; }
-});
+  if (t.done !== done) { const r = await sb.from('personal_tasks').update(doneFields(done)).eq('id', id); if (failed(r)) { await loadPersonal(); render(); return; } }
+  for (const [i, x] of ids.entries()) { const r = await sb.from('personal_tasks').update({ sort_order: i + 1 }).eq('id', x); if (failed(r)) { await loadPersonal(); render(); return; } }
+}
 
 async function loadLabels() {
   const { data } = await sb.from('labels').select('*').order('name');
@@ -1375,6 +1362,32 @@ function markSpot(d, spot) {
   spot.mark.classList.add(spot.cls);
   if (spot.box?.dataset.col && spot.box !== d.card.closest('.col')) spot.box.classList.add('drop');
 }
+// move something on a board and let the other cards slide into their new places
+function slide(change) {
+  const cards = [...document.querySelectorAll('.board .card:not(.slot)')];
+  const was = new Map(cards.map((c) => [c, c.getBoundingClientRect()]));
+  change();
+  for (const c of cards) {
+    const a = was.get(c); const b = c.getBoundingClientRect(); const dx = a.left - b.left; const dy = a.top - b.top;
+    if (dx || dy) c.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 160, easing: 'cubic-bezier(.2,.7,.2,1)' });
+  }
+}
+// board cards: the card itself becomes the empty slot and travels to wherever it would be dropped
+function moveSlot(d, x, y) {
+  const col = document.elementFromPoint(x, y)?.closest('.board .col'); if (!col) return;
+  const body = col.querySelector('.col-body');
+  const cards = [...body.querySelectorAll(':scope > .card[data-drag]')].filter((c) => c !== d.card);
+  const next = cards.find((c) => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; });
+  if (next?.getAnimations?.().length) return;   // still sliding: wait, so it never flickers back and forth
+  const before = next || body.querySelector(':scope > .add-row');
+  document.querySelectorAll('.col.over').forEach((c) => { if (c !== col) c.classList.remove('over'); });
+  col.classList.add('over');
+  if (d.card.parentElement === body && d.card.nextElementSibling === before) return;
+  slide(() => body.insertBefore(d.card, before));
+}
+function hoverDrag(d, x, y) {
+  if (d.slot) moveSlot(d, x, y); else markSpot(d, dropSpotAt(x, y, d));
+}
 // scroll the page while a card is held near its edge
 function autoScroll() {
   if (!drag?.ghost) return;
@@ -1383,13 +1396,13 @@ function autoScroll() {
     const r = c.getBoundingClientRect(); const edge = 60;
     const dy = drag.py < r.top + edge ? -12 : drag.py > r.bottom - edge ? 12 : 0;
     const dx = drag.px < r.left + edge ? -12 : drag.px > r.right - edge ? 12 : 0;
-    if (dx || dy) { c.scrollBy(dx, dy); markSpot(drag, dropSpotAt(drag.px, drag.py, drag)); }
+    if (dx || dy) { c.scrollBy(dx, dy); hoverDrag(drag, drag.px, drag.py); }
   }
   const body = document.elementFromPoint(drag.px, drag.py)?.closest('.col')?.querySelector('.col-body');
   if (body) {
     const r = body.getBoundingClientRect();
     const dy = drag.py < r.top + 44 ? -10 : drag.py > r.bottom - 44 ? 10 : 0;
-    if (dy) { body.scrollTop += dy; markSpot(drag, dropSpotAt(drag.px, drag.py, drag)); }
+    if (dy) { body.scrollTop += dy; hoverDrag(drag, drag.px, drag.py); }
   }
   requestAnimationFrame(autoScroll);
 }
@@ -1397,12 +1410,14 @@ function startGhost(d) {
   const r = d.card.getBoundingClientRect();
   d.ghost = d.card.cloneNode(true);
   d.ghost.className += ' drag-ghost';
-  d.ghost.style.width = r.width + 'px';
+  d.ghost.style.width = r.width + 'px'; d.ghost.style.height = r.height + 'px';
   d.dx = d.x - r.left; d.dy = d.y - r.top;
   document.body.appendChild(d.ghost);
-  d.card.classList.add('dragging');
+  d.slot = d.card.matches('.board .card');
+  if (d.slot) d.origin = { body: d.card.parentElement, next: d.card.nextElementSibling };
+  d.card.classList.add(d.slot ? 'slot' : 'dragging');
   document.body.classList.add('is-dragging');
-  d.ghost.style.transform = `translate(${d.x - d.dx}px, ${d.y - d.dy}px) rotate(1.5deg)`;
+  d.ghost.style.transform = `translate(${d.x - d.dx}px, ${d.y - d.dy}px) rotate(2.5deg)`;
   d.px = d.x; d.py = d.y;
   requestAnimationFrame(autoScroll);
 }
@@ -1425,26 +1440,38 @@ document.addEventListener('pointermove', (e) => {
     if (drag.touch) { clearTimeout(drag.timer); drag = null; return; }   // a swipe before the hold: let the page scroll
     startGhost(drag);
   }
-  drag.ghost.style.transform = `translate(${e.clientX - drag.dx}px, ${e.clientY - drag.dy}px) rotate(1.5deg)`;
+  drag.ghost.style.transform = `translate(${e.clientX - drag.dx}px, ${e.clientY - drag.dy}px) rotate(2.5deg)`;
   drag.px = e.clientX; drag.py = e.clientY;
-  markSpot(drag, dropSpotAt(e.clientX, e.clientY, drag));
+  hoverDrag(drag, e.clientX, e.clientY);
 });
 function endDrag(e, cancel) {
   if (!drag) return;
   const d = drag; drag = null; clearTimeout(d.timer);
   if (renderLater) { renderLater = false; scheduleRender(); }
   if (!d.ghost) return;               // it was a click, not a drag
-  d.ghost.remove(); d.card.classList.remove('dragging'); document.body.classList.remove('is-dragging');
+  d.ghost.remove(); d.card.classList.remove('dragging', 'slot'); document.body.classList.remove('is-dragging');
+  document.querySelectorAll('.col.over').forEach((c) => c.classList.remove('over'));
+  if (d.slot) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 50); dropSlot(d, cancel); return; }
   const spot = cancel ? null : dropSpotAt(e.clientX, e.clientY, d);
   markSpot(d, null);
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 50);
   if (!spot) return;
-  if (spot.date) { moveToDate(d.id, spot.date); return; }
+  if (spot.date) { if (S.route.page === 'personal') { if (pget(d.id)?.due_date !== spot.date) psave([d.id], { due_date: spot.date }); } else moveToDate(d.id, spot.date); return; }
   if (!spot.row) { setStatus(d.id, spot.status); return; }
   const ids = [...spot.box.querySelectorAll('.row[data-drag], .card[data-drag]')].map((n) => n.dataset.drag).filter((x) => x !== d.id);
   const at = ids.indexOf(spot.row.dataset.drag); if (at < 0) return;
   ids.splice(spot.before ? at : at + 1, 0, d.id);
   placeTask(d.id, spot.status, ids);
+}
+// a board card was let go: save where its slot ended up
+function dropSlot(d, cancel) {
+  const body = d.card.parentElement; const col = body?.closest('.col');
+  const moved = !cancel && col && (body !== d.origin.body || d.card.nextElementSibling !== d.origin.next);
+  const ids = moved ? [...body.querySelectorAll(':scope > .card[data-drag]')].map((n) => n.dataset.drag) : [];
+  document.getElementById('content')._html = null;   // cards were moved by hand, so draw the board afresh
+  if (moved && col.dataset.pcol) pplace(d.id, col.dataset.pcol === 'done', ids);
+  else if (moved) placeTask(d.id, col.dataset.col, ids);
+  scheduleRender();
 }
 let suppressClick = false;
 document.addEventListener('pointerup', (e) => endDrag(e, false));
