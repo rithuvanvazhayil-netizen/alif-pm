@@ -20,7 +20,7 @@ const S = {
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   dashGroup: localStorage.getItem('pm.dashGroup') || 'main',
   comments: [], activity: [],
-  mine: false, mineList: [], myLinks: [], pdraft: '', pedit: null, pshowDone: false, plinks: false,   // the private Personal section
+  mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, pdrag: null,   // the private Personal section
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
 };
@@ -192,8 +192,8 @@ async function loadPersonal() {
   } catch { S.mine = false; S.mineList = []; S.myLinks = []; }
 }
 const failed = (r) => { if (r.error) toast('Not saved: ' + errMsg(r.error), { error: true }); return !!r.error; };
-async function addPersonal(title) {
-  const r = await sb.from('personal_tasks').insert({ title, done: false }).select().single();
+async function addPersonal(title, done) {
+  const r = await sb.from('personal_tasks').insert({ title, done, done_at: done ? new Date().toISOString() : null }).select().single();
   if (failed(r)) return false;
   S.mineList = [...S.mineList, r.data]; render(); return true;
 }
@@ -209,21 +209,85 @@ async function removePersonal(id) {
   if (failed(r)) return;
   S.mineList = S.mineList.filter((x) => x.id !== id); render();
   toast('Deleted', { undo: async () => {
-    const back = await sb.from('personal_tasks').insert({ title: old.title, done: old.done, done_at: old.done_at, created_at: old.created_at }).select().single();
+    const back = await sb.from('personal_tasks').insert({ title: old.title, done: old.done, done_at: old.done_at, created_at: old.created_at, priority: old.priority, due_date: old.due_date, notes: old.notes || '', clickup_id: old.clickup_id }).select().single();
     if (!failed(back)) { S.mineList = [...S.mineList, back.data].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))); render(); }
   } });
 }
-// the agency toolkit: one click to everything, only on this private page
-const tone = (name) => [...String(name)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+// Personal: a board like the brand boards (To do / Complete) and the agency toolkit as its own view
+const PCOLS = [['todo', 'To do', '#f5a524'], ['done', 'Complete', '#30a46c']];
+const prioRank = (p) => ({ urgent: 0, high: 1, normal: 2, low: 3 })[p] ?? 4;
+const dateOnly = (d) => (d ? new Date(d + 'T00:00:00') : null);
+function dueChip(t) {
+  const d = dateOnly(t.due_date); if (!d) return '';
+  const diff = Math.round((d - dayStart(new Date())) / 864e5);
+  const label = diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : fmtDay(d);
+  return `<span class="chip ${t.done ? 'done' : diff < 0 ? 'late' : diff === 0 ? 'today' : ''}" title="Due date">${ICON.clock}${esc(label)}</span>`;
+}
+function personalSorted(done) {
+  const list = S.mineList.filter((t) => t.done === done);
+  if (done) return list.sort((a, b) => String(b.done_at).localeCompare(String(a.done_at)));
+  return list.sort((a, b) => prioRank(a.priority) - prioRank(b.priority) || String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || String(a.created_at).localeCompare(String(b.created_at)));
+}
+function personalBoard() {
+  const card = (t) => {
+    const p = prioOf(t.priority);
+    return `<div class="card pcard ${t.done ? 'done' : ''}" data-pcard="${t.id}" draggable="true">
+      <button class="pcheck" data-act="ptoggle" data-id="${t.id}" aria-label="${t.done ? 'Move back to To do' : 'Mark complete'}" title="${t.done ? 'Move back to To do' : 'Mark complete'}">${t.done ? '✓' : ''}</button>
+      ${p ? `<span class="tags"><span class="tag prio prio-${p[0]}">${p[1]}</span></span>` : ''}
+      <button class="t ptitle" data-act="popen" data-id="${t.id}">${esc(t.title)}</button>
+      ${t.due_date || t.notes ? `<div class="cfoot">${dueChip(t)}${t.notes ? `<span class="ci" title="Has notes">${ICON.lines}</span>` : ''}</div>` : ''}</div>`;
+  };
+  return `<div class="board pboard">${PCOLS.map(([key, label, color]) => {
+    const all = personalSorted(key === 'done');
+    const items = key === 'done' && !S.pshowDone ? all.slice(0, 20) : all;
+    return `<div class="col" data-col="p-${key}" data-pcol="${key}"><div class="col-head"><span class="dot ${key === 'done' ? 'full' : ''}" style="--c:${color}"></span>${label} <span class="n">${all.length}</span></div>
+      <div class="col-body">${items.map(card).join('')}${items.length < all.length ? `<button class="add-row" data-act="pshowDone">Show all ${all.length}</button>` : ''}</div>
+      ${S.padd === key ? `<form class="qadd" data-pform="${key}"><input name="title" maxlength="500" placeholder="Task name, then press Enter" autocomplete="off" data-keep="padd"><button class="btn small primary" type="submit">Add</button><button class="btn small ghost" type="button" data-act="pcancel">Cancel</button></form>`
+        : `<button class="add-row" data-act="padd" data-id="${key}">+ Add task</button>`}</div>`;
+  }).join('')}</div>`;
+}
+function personalModal(id) {
+  const t = id ? S.mineList.find((x) => x.id === id) : { done: false };
+  if (!t) return;
+  const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`;
+  modal(`<h3>${id ? 'Edit task' : 'New task'}</h3>
+    <label class="field"><span>Title</span><input class="input" name="title" maxlength="500" required value="${esc(t.title || '')}"></label>
+    <div class="grid2">
+      <label class="field"><span>Status</span><select class="input" name="status">${opt('todo', 'To do', t.done ? 'done' : 'todo')}${opt('done', 'Complete', t.done ? 'done' : 'todo')}</select></label>
+      <label class="field"><span>Priority</span><select class="input" name="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></label>
+      <label class="field"><span>Due date</span><input class="input" type="date" name="due" value="${esc(t.due_date || '')}"></label>
+    </div>
+    <label class="field"><span>Notes</span><textarea class="input pnotes" name="notes" placeholder="Details, links, anything…">${esc(t.notes || '')}</textarea></label>
+    ${urlsIn(t.notes).length ? `<div class="plinks">${urlsIn(t.notes).slice(0, 5).map((u) => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${esc(linkLabel(u))} ↗</a>`).join('')}</div>` : ''}
+    ${id ? `<button type="button" class="btn small ghost danger" data-act="pdelete" data-id="${t.id}">Delete task</button>` : ''}`,
+  async (fd) => {
+    const title = String(fd.get('title') || '').trim(); if (!title) return 'Give the task a title.';
+    const done = fd.get('status') === 'done';
+    const patch = { title, done, done_at: done ? t.done_at || new Date().toISOString() : null, priority: fd.get('priority') || null, due_date: fd.get('due') || null, notes: String(fd.get('notes') || '') };
+    const r = id ? await sb.from('personal_tasks').update(patch).eq('id', id).select().maybeSingle() : await sb.from('personal_tasks').insert(patch).select().single();
+    if (r.error || !r.data) throw r.error || new Error('This task no longer exists.');
+    S.mineList = id ? S.mineList.map((x) => (x.id === id ? r.data : x)) : [...S.mineList, r.data];
+    render();
+  });
+}
+// the real logo for each tool, with the first letter underneath in case a picture does not load
+function logoFor(url) {
+  let u; try { u = new URL(url); } catch { return ''; }
+  const g = (name) => `https://ssl.gstatic.com/images/branding/product/2x/${name}_2020q4_96dp.png`;
+  if (u.hostname === 'calendar.google.com') return g('calendar');
+  if (u.hostname === 'mail.google.com') return g('gmail');
+  if (u.hostname === 'docs.google.com' && u.pathname.startsWith('/forms')) return g('forms');
+  const host = u.hostname.replace(/^(www|app)\./, '');
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
+}
 function toolkit() {
   const tile = (l) => {
-    const url = safeUrl(l.url);
-    const inner = `<span class="kicon" style="--h:${tone(l.name)}">${esc((l.name.trim()[0] || '?').toUpperCase())}</span><span class="kname">${esc(l.name)}</span>`;
-    if (S.plinks || !url) return `<button class="ktile ${url ? '' : 'empty'}" data-act="klink" data-id="${l.id}" title="${url ? 'Edit this link' : 'Add the link'}">${inner}<span class="khint">${url ? 'Edit' : 'Add link'}</span></button>`;
-    return `<a class="ktile" href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>`;
+    const url = safeUrl(l.url); const logo = url ? logoFor(url) : '';
+    const inner = `<span class="klogo"><b>${esc((l.name.trim()[0] || '?').toUpperCase())}</b>${logo ? `<img src="${esc(logo)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span><span class="kname">${esc(l.name)}</span>`;
+    if (S.plinks || !url) return `<button class="ktile ${url ? '' : 'empty'}" data-act="klink" data-id="${l.id}">${inner}<span class="khint">${url ? 'Edit' : 'Add link'}</span></button>`;
+    return `<a class="ktile" href="${esc(url)}" target="_blank" rel="noopener">${inner}<span class="khint">↗</span></a>`;
   };
-  return `<div class="phead kit">Agency toolkit<button class="btn small ghost" data-act="klinks">${S.plinks ? 'Done' : 'Edit'}</button></div>
-    <div class="kgrid">${S.myLinks.map(tile).join('')}${S.plinks || !S.myLinks.length ? '<button class="ktile empty" data-act="klink" data-id="">+ Add link</button>' : ''}</div>`;
+  return `<div class="kit"><div class="kgrid">${S.myLinks.map(tile).join('')}${S.plinks || !S.myLinks.length ? '<button class="ktile empty add" data-act="klink" data-id="">+ Add link</button>' : ''}</div></div>`;
 }
 function linkModal(id) {
   const l = S.myLinks.find((x) => x.id === id) || {};
@@ -241,24 +305,6 @@ function linkModal(id) {
     if (r.error) throw r.error;
     await loadPersonal(); render();
   });
-}
-function personalPage() {
-  const todo = S.mineList.filter((t) => !t.done);
-  const done = S.mineList.filter((t) => t.done).sort((a, b) => String(b.done_at).localeCompare(String(a.done_at)));
-  const row = (t) => `<li class="ptask ${t.done ? 'done' : ''}">
-    <button class="pcheck" data-act="ptoggle" data-id="${t.id}" aria-label="${t.done ? 'Move back to To-do' : 'Mark complete'}" title="${t.done ? 'Move back to To-do' : 'Mark complete'}">${t.done ? '✓' : ''}</button>
-    ${S.pedit === t.id
-      ? `<form class="pedit" data-pedit="${t.id}"><input class="input" name="title" data-keep="pedit" maxlength="500" value="${esc(t.title)}" autocomplete="off"><button class="btn small primary" type="submit">Save</button><button class="btn small ghost" type="button" data-act="pcancel">Cancel</button></form>`
-      : `<button class="ptitle" data-act="pstartEdit" data-id="${t.id}" title="Click to edit">${esc(t.title)}</button><button class="pdel" data-act="pdelete" data-id="${t.id}" aria-label="Delete task" title="Delete">✕</button>`}</li>`;
-  return `<div class="personal">
-    ${toolkit()}
-    <div class="phead">My tasks</div>
-    <form id="padd"><input class="input" name="title" data-keep="padd" maxlength="500" placeholder="Add a task, then press Enter" autocomplete="off" aria-label="New personal task"></form>
-    <div class="phead">To-do <span>${todo.length}</span></div>
-    ${todo.length ? `<ul class="plist">${todo.map(row).join('')}</ul>` : '<p class="pempty">Nothing to do.</p>'}
-    <button class="phead toggle" data-act="pshowDone" aria-expanded="${S.pshowDone}">${S.pshowDone ? '▾' : '▸'} Complete <span>${done.length}</span></button>
-    ${S.pshowDone && done.length ? `<ul class="plist">${done.map(row).join('')}</ul>` : ''}
-  </div>`;
 }
 async function loadLabels() {
   const { data } = await sb.from('labels').select('*').order('name');
@@ -1634,10 +1680,14 @@ function renderMain() {
   }
   if (r.page === 'personal') {
     if (!S.mine) { go('#/mine'); return; }
-    paint(top, `<div class="topbar">${menu}<h2>Personal</h2><span class="spacer"></span></div>
-      <div class="subline"><span>Only you can see this.</span></div>`);
-    paint(content, personalPage());
-    const box = content.querySelector('#padd input'); if (box && box.value !== S.pdraft) box.value = S.pdraft;
+    const kit = r.id === 'toolkit';
+    const tab = (v, l, on) => `<button data-act="pview" data-id="${v}" class="${on ? 'on' : ''}">${l}</button>`;
+    paint(top, `<div class="topbar">${menu}<h2>Personal</h2><span class="spacer"></span>
+      ${kit ? `<button class="btn" data-act="klinks">${S.plinks ? 'Done' : 'Edit links'}</button>` : '<button class="btn primary" data-act="pnew">New task</button>'}</div>
+      <div class="subline"><span class="badge">Only you</span></div>
+      <div class="toolbar"><span class="tabs">${tab('', 'Board', !kit)}${tab('toolkit', 'Agency toolkit', kit)}</span></div>`);
+    paint(content, kit ? toolkit() : personalBoard());
+    const box = content.querySelector('form[data-pform] input'); if (box && box.value !== S.pdraft) box.value = S.pdraft;
     return;
   }
   if (r.page === 'team') { paint(top, `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`); paint(content, teamPage()); return; }
@@ -2182,10 +2232,13 @@ document.addEventListener('click', async (e) => {
       else if (act === 'newPerson') personModal(null);
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
       else if (act === 'ptoggle') { const t = S.mineList.find((x) => x.id === id); if (t) await savePersonal(id, { done: !t.done, done_at: t.done ? null : new Date().toISOString() }); }
-      else if (act === 'pstartEdit') { S.pedit = id; render(); document.querySelector('.pedit input')?.focus(); }
-      else if (act === 'pcancel') { S.pedit = null; render(); }
-      else if (act === 'pdelete') await removePersonal(id);
-      else if (act === 'pshowDone') { S.pshowDone = !S.pshowDone; render(); }
+      else if (act === 'popen') personalModal(id);
+      else if (act === 'pnew') personalModal(null);
+      else if (act === 'pview') { S.plinks = false; S.padd = null; go(id ? '#/personal/' + id : '#/personal'); }
+      else if (act === 'padd') { S.padd = id; S.pdraft = ''; render(); document.querySelector('form[data-pform] input')?.focus(); }
+      else if (act === 'pcancel') { S.padd = null; S.pdraft = ''; render(); }
+      else if (act === 'pdelete') { closeModal(); await removePersonal(id); }
+      else if (act === 'pshowDone') { S.pshowDone = true; render(); }
       else if (act === 'klinks') { S.plinks = !S.plinks; render(); }
       else if (act === 'klink') linkModal(id);
       else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
@@ -2235,7 +2288,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.f === 'q') { S.f.q = el.value; scheduleRender(); return; }
   if (el.id === 'cbody') { S.cdraft = el.value; return; }
-  if (el.closest?.('#padd')) { S.pdraft = el.value; return; }
+  if (el.closest?.('form[data-pform]')) { S.pdraft = el.value; return; }
   if (el.closest?.('.main-edit')) { S.linkDraft = el.value; return; }
   if (el.id === 'cedit') { S.editDraft = el.value; return; }
   if (el.closest?.('.qadd') && el.name === 'title') { S.qaddDraft = el.value; return; }
@@ -2301,7 +2354,7 @@ document.addEventListener('focusout', (e) => {
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
   if (e.key === 'Escape') {
-    if (e.target.closest?.('.pedit')) { S.pedit = null; render(); return; }
+    if (e.target.closest?.('form[data-pform]')) { S.padd = null; S.pdraft = ''; render(); return; }
     if (e.target.closest?.('.main-edit')) { S.editLink = null; S.linkDraft = undefined; render(); return; }
     if (e.target.matches?.('#cbody, .drawer textarea, .drawer input')) { e.target.blur(); return; }
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
@@ -2314,14 +2367,14 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('submit', async (e) => {
-  if (e.target.id === 'padd') {
+  if (e.target.dataset.pform) {
     e.preventDefault();
+    const done = e.target.dataset.pform === 'done';
     const input = e.target.elements.title; const title = input.value.trim(); if (!title || S.padding) return;
     S.padding = true; S.pdraft = ''; input.value = '';
-    if (!await addPersonal(title)) { S.pdraft = title; const x = document.querySelector('#padd input'); if (x) x.value = title; }
-    S.padding = false; document.querySelector('#padd input')?.focus(); return;
+    if (!await addPersonal(title, done)) { S.pdraft = title; const x = document.querySelector('form[data-pform] input'); if (x) x.value = title; }
+    S.padding = false; document.querySelector('form[data-pform] input')?.focus(); return;
   }
-  if (e.target.dataset.pedit) { e.preventDefault(); const v = e.target.elements.title.value.trim(); const id = e.target.dataset.pedit; S.pedit = null; if (v) await savePersonal(id, { title: v }); else render(); return; }
   if (e.target.dataset.linkform) { e.preventDefault(); await saveLink(e.target.dataset.linkform, e.target.elements.url.value); return; }
   if (e.target.dataset.qform) { e.preventDefault(); await quickAdd(e.target); return; }
   if (e.target.id !== 'cform') return;
@@ -2375,6 +2428,18 @@ document.addEventListener('submit', async (e) => {
   if (t && !(t.label_ids || []).includes(label.id)) await toggleTag(t.id, label.id); else drawTagMenu();
 });
 document.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+// Personal board: drag a card between To do and Complete
+const pcolAt = (e) => (S.pdrag ? e.target.closest?.('[data-pcol]') : null);
+document.addEventListener('dragstart', (e) => { const c = e.target.closest?.('[data-pcard]'); if (!c) return; S.pdrag = c.dataset.pcard; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', S.pdrag); });
+document.addEventListener('dragover', (e) => { const col = pcolAt(e); if (!col) return; e.preventDefault(); col.classList.add('drop'); });
+document.addEventListener('dragleave', (e) => { const col = pcolAt(e); if (col && !col.contains(e.relatedTarget)) col.classList.remove('drop'); });
+document.addEventListener('dragend', () => { S.pdrag = null; document.querySelectorAll('[data-pcol].drop').forEach((c) => c.classList.remove('drop')); });
+document.addEventListener('drop', (e) => {
+  const col = pcolAt(e); if (!col) return; e.preventDefault();
+  const t = S.mineList.find((x) => x.id === S.pdrag); const done = col.dataset.pcol === 'done';
+  S.pdrag = null; col.classList.remove('drop');
+  if (t && t.done !== done) savePersonal(t.id, { done, done_at: done ? new Date().toISOString() : null });
+});
 document.addEventListener('drop', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
@@ -2407,7 +2472,7 @@ const RUNNING = {
   css: new URL(document.querySelector('link[rel=stylesheet]')?.href || location.href).searchParams.get('v') || '',
 };
 let updateReady = false; let checkedAt = 0;
-const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || S.pedit || S.cfiles.length || S.editComment || S.route.task || S.qadd
+const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || S.padd || S.cfiles.length || S.editComment || S.route.task || S.qadd
   || document.getElementById('modal')?.innerHTML || document.activeElement?.matches?.('input, textarea, select'));
 async function checkForUpdate() {
   if (updateReady || !RUNNING.app || Date.now() - checkedAt < 60000) return;
@@ -2456,7 +2521,7 @@ if (!configured) renderSetup();
 else {
   sb.auth.onAuthStateChange((event) => {
     if (event === 'SIGNED_IN' && !S.loaded) boot();
-    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); S.mine = false; S.mineList = []; S.myLinks = []; S.pdraft = ''; renderAuth(); }
+    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); S.mine = false; S.mineList = []; S.myLinks = []; S.pdraft = ''; S.padd = null; renderAuth(); }
   });
   boot();
 }
