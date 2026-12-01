@@ -760,3 +760,16 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .kname { flex: 1; min-width: 0; line-height: 1.3; }
 .khint { flex: none; font-size: 12px; color: var(--faint); font-weight: 500; }
 @media (max-width: 600px) { .kgrid { grid-template-columns: 1fr 1fr; } .ktile { flex-direction: column; text-align: center; gap: 8px; } .khint { display: none; } }
+
+.pboard .pcard { cursor: pointer; }
+.pcard .ptitle { cursor: pointer; }
+.pcard .copy-link { position: absolute; right: 8px; bottom: 8px; }
+.card.picked { box-shadow: 0 0 0 2px var(--accent); }
+.prow .pcheck, .prow.done .pcheck { position: static; flex: none; }
+.prow.done .pcheck { background: #30a46c; border-color: #30a46c; }
+.prow.done .title { color: var(--faint); text-decoration: line-through; }
+.prow .when { width: 110px; text-align: right; flex: none; }
+.cchip.pdone span { text-decoration: line-through; opacity: .6; }
+.ptitle-input { width: 100%; border: 0; background: none; color: var(--text); font: inherit; font-size: 24px; font-weight: 700; line-height: 1.3; resize: none; overflow: hidden; padding: 0; margin-bottom: 14px; outline: 0; }
+.ksec { margin-bottom: 26px; }
+.ksec h3 { margin: 0 0 10px; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
