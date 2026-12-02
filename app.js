@@ -94,7 +94,21 @@ function fmtSend(t, short) {
   const label = diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : fmtDay(d);
   return t.send_time_set ? `${label}${short ? ' ' : ', '}${fmtTime(d)}` : label;
 }
-const isLate = (t) => { const d = sendDate(t); if (!d || isDone(t)) return false; return t.send_time_set ? d < new Date() : d < dayStart(new Date()); };
+const sendLate = (t) => { const d = sendDate(t); if (!d || isDone(t)) return false; return t.send_time_set ? d < new Date() : d < dayStart(new Date()); };
+// Due date: the day the designer must finish. Always 10 days before the send date (the database sets it; it can be edited by hand).
+const DUE_GAP_DAYS = 10;
+const WORK_DONE = new Set(['design_completed', 'upload_to_klaviyo', 'complete']);
+const workDone = (t) => isDone(t) || WORK_DONE.has(t.status);
+function dueDate(t) { if (!t.due_at) return null; const d = new Date(t.due_at); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); }
+const dueFromSend = (t) => { const d = sendDate(t); if (!d) return null; const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate() - DUE_GAP_DAYS, 12)); return x.toISOString(); };
+const dueLate = (t) => { const d = dueDate(t); return !!d && !workDone(t) && d < dayStart(new Date()); };
+const isLate = (t) => dueLate(t) || sendLate(t);
+function fmtDueDay(t) {
+  const d = dueDate(t); if (!d) return '';
+  const diff = Math.round((d - dayStart(new Date())) / 864e5);
+  return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : fmtDay(d);
+}
+const dueCls = (t) => { const d = dueDate(t); if (!d) return ''; return workDone(t) ? 'done' : dueLate(t) ? 'late' : d.getTime() === dayStart(new Date()).getTime() ? 'today' : ''; };
 function ago(iso) {
   const s = (Date.now() - new Date(iso)) / 1000;
   if (s < 60) return 'just now'; if (s < 3600) return `${Math.floor(s / 60)}m ago`;
@@ -587,6 +601,7 @@ async function loadTaskExtras(id) {
 let editSeq = 0; const latestEdit = new Map();   // "task:field" -> newest save that touched it
 async function updateTask(id, patch, opts = {}) {
   const before = getTask(id); if (!before) return false;
+  if (('send_at' in patch || 'send_time_set' in patch) && !('due_at' in patch)) { const dd = dueFromSend({ ...before, ...patch }); if (dd) patch = { ...patch, due_at: dd }; }
   const home = before.archived ? S.archived : S.tasks;
   const old = Object.fromEntries(Object.keys(patch).map((k) => [k, before[k]]));
   home.set(id, { ...before, ...patch });
@@ -720,7 +735,7 @@ function groupTasks(list) {
   for (const t of list) {
     const d = sendDate(t);
     if (!d) { put('~none', 'No send date', t); continue; }
-    if (isLate(t) && dayStart(d) < today0) { put('!late', 'Overdue', t, 'overdue'); continue; }
+    if (dueLate(t) || (sendLate(t) && dayStart(d) < today0)) { put('!late', 'Overdue', t, 'overdue'); continue; }
     const day = dayStart(d); const diff = Math.round((day - today0) / 864e5);
     const label = diff === 0 ? 'Today · ' + fmtDay(day) : diff === 1 ? 'Tomorrow · ' + fmtDay(day) : fmtDay(day);
     put(day.toISOString(), label, t);
@@ -1086,7 +1101,8 @@ function cardFoot(t) {
   const d = sendDate(t); const today = d && ymd(d) === ymd(new Date());
   const n = S.ccount?.get(t.id) || 0;
   return `<div class="cfoot">
-    ${d ? `<span class="chip ${isDone(t) ? 'done' : isLate(t) ? 'late' : today ? 'today' : ''}" title="Send date">${ICON.clock}${esc(fmtSend(t, true))}</span>` : ''}
+    ${dueDate(t) ? `<span class="chip due ${dueCls(t)}" title="Due date: the designer finishes by this day">${ICON.clock}Due ${esc(fmtDueDay(t))}</span>` : ''}
+    ${d ? (dueDate(t) ? `<span class="ci sends" title="Send date">Sends ${esc(fmtSend(t, false).replace(/,\s.*$/, ''))}</span>` : `<span class="chip ${isDone(t) ? 'done' : sendLate(t) ? 'late' : today ? 'today' : ''}" title="Send date">${ICON.clock}${esc(fmtSend(t, true))}</span>`) : ''}
     ${t.description ? `<span class="ci" title="Has a brief">${ICON.lines}</span>` : ''}
     ${n ? `<span class="ci" title="${n} comment${n > 1 ? 's' : ''}">${ICON.chat}${n}</span>` : ''}
     ${t.figma_url ? '<span class="ci" title="Has a Figma design">Figma</span>' : ''}
@@ -1197,7 +1213,7 @@ function dashboardPage() {
   return `<div class="dash">
     <div class="tiles">
       ${tile('Open tasks', open.length, 'not complete yet', '#/all')}
-      ${tile('Overdue', late.length, 'past their send time', '#/today', true)}
+      ${tile('Overdue', late.length, 'past their due date', '#/today', true)}
       ${tile('Sending in 7 days', thisWeek.length, 'from today', '#/all')}
       ${tile('Finished in 7 days', done7.length, 'moved to Complete', '')}
     </div>
@@ -1892,7 +1908,7 @@ function hero(page) {
     <h1>${esc((S.me.name || '').trim().split(/\s+/)[0] || 'Hello')},<br><em>${line}</em></h1>
     <div class="stats">
       ${personal ? tile('', 'My tasks', open.length, 'Assigned to you') : ''}
-      ${tile('overdue', 'Overdue', late, 'Past send date', 'bad')}
+      ${tile('overdue', 'Overdue', late, 'Past due date', 'bad')}
       ${tile('today', 'Today', today, 'Sends today', 'warn')}
       ${tile('tomorrow', 'Tomorrow', tomorrow, 'Sends tomorrow')}
       ${personal ? tile('week', 'Next 7 days', between(t0, t7), 'Including today') : tile('none-who', 'Unassigned', open.filter((t) => !t.assignees.length).length, 'Nobody on it')}
@@ -2008,7 +2024,8 @@ function listView(list) {
       ${kind(t)}${flag(t.priority)}
       <span class="meta">
         ${showBrand ? `<span class="brand">${brandLogo(brandOf(t.brand_id), 16)}<span>${esc(brandOf(t.brand_id)?.name || '')}</span></span>` : ''}
-        <span class="when ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true)) || (t.due_at ? 'Due ' + esc(fmtDue(t.due_at)) : '')}</span>
+        ${dueDate(t) ? `<span class="when due ${dueCls(t)}" title="Due date: the designer finishes by this day">Due ${esc(fmtDueDay(t))}</span><span class="sends" title="Send date">${sendDate(t) ? 'Sends ' + esc(fmtSend(t, true)) : ''}</span>`
+          : `<span class="when ${sendLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span><span class="sends"></span>`}
         <span class="who">${avatars(t.assignees)}</span>
       </span>
     </div>`).join('')}${arch ? '' : qaddRow(byStatus ? 's:' + g.key : 'd:' + g.key)}</div></div>`; }).join('');
@@ -2125,6 +2142,7 @@ function renderDrawer() {
 
       <div class="props">
         <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
+        <div class="k">Due</div><div class="v"><span class="time-pair"><input type="date" data-field="due_date" class="due-input ${dueCls(t)}" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></span><span class="due-note">${t.send_at ? 'Set 10 days before the send date' : 'Add a send date and this fills in'}</span></div>
         <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
       </div>
 
@@ -2140,7 +2158,6 @@ function renderDrawer() {
       <div class="more-box" ${S.moreOpen ? '' : 'hidden'}>
         <div class="props">
           <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
-          <div class="k">Work due</div><div class="v"><input type="date" data-field="due_date" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></div>
           <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
           <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
         </div>
