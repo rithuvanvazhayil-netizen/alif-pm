@@ -1846,7 +1846,7 @@ function renderSide() {
     ${closedSec.has(key) ? '' : `<nav>${items}</nav>`}` : '';
   const darkNow = document.documentElement.dataset.theme === 'dark';
   paint(document.getElementById('side'), `
-    <div class="side-head"><span class="logo">A</span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Jump to (⌘K)">⌘K</button></div>
+    <div class="side-head"><span class="logo"><img src="logo.png" alt=""></span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Jump to (⌘K)">⌘K</button></div>
     <div class="side-scroll">
     <nav>
       ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)}
