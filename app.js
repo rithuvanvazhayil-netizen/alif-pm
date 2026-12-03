@@ -18,7 +18,7 @@ const S = {
   group: localStorage.getItem('pm.group') || 'date',
   f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' },
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
-  dashGroup: localStorage.getItem('pm.dashGroup') || 'main',
+  dashGroup: localStorage.getItem('pm.dashGroup') ?? '',
   comments: [], activity: [],
   mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
   saving: 0, saveError: '',
@@ -1189,8 +1189,8 @@ function dashboardPage() {
   const personRows = people.map((p) => {
     const mine = open.filter((t) => t.assignees.includes(p.id));
     return { label: p.name, value: mine.length, late: mine.filter(isLate).length, icon: `<span class="av">${esc(initials(p.name))}</span>` };
-  }).filter((r) => r.value).sort((a, b) => b.value - a.value);
-  if (unassigned.length) personRows.push({ label: 'Unassigned', value: unassigned.length, late: unassigned.filter(isLate).length, icon: '<span class="av">–</span>' });
+  }).sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+  personRows.push({ label: 'Unassigned', value: unassigned.length, late: unassigned.filter(isLate).length, icon: '<span class="av">–</span>' });
   const pMax = Math.max(1, ...personRows.map((r) => r.value));
 
   // by brand
@@ -1957,8 +1957,8 @@ function renderMain() {
   if (r.page === 'dashboard') {
     if (!isAdmin()) { go('#/mine'); return; }
     paint(top, `<div class="topbar">${menu}<h2>Dashboard</h2><span class="spacer"></span>
-      <span class="tabs seg">${[['main', 'Main brands'], ['ltv', 'LTV Lab brands']].map(([k, l]) => `<button data-dash="${k}" class="${S.dashGroup === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>
-      <div class="subline"><span>Live numbers for ${S.dashGroup === 'ltv' ? 'LTV Lab' : 'main'} brands only. Only admins can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`);
+      <span class="tabs seg">${[['', 'All brands'], ['main', 'Main brands'], ['ltv', 'LTV Lab brands']].map(([k, l]) => `<button data-dash="${k}" class="${S.dashGroup === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>
+      <div class="subline"><span>Live numbers for ${S.dashGroup === 'ltv' ? 'LTV Lab brands only' : S.dashGroup === 'main' ? 'main brands only' : 'all brands'}. Only admins can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`);
     paint(content, dashboardPage()); return;
   }
   let title = 'Due soon'; let sub = '';
