@@ -18,7 +18,7 @@ const S = {
   group: localStorage.getItem('pm.group') || 'date',
   f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' },
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
-  dashGroup: localStorage.getItem('pm.dashGroup') ?? '',
+  dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
   mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
   saving: 0, saveError: '',
@@ -2524,7 +2524,7 @@ document.addEventListener('click', async (e) => {
   const cl = e.target.closest('[data-cal]');
   if (cl) { const n = +cl.dataset.cal; const m = S.cal || new Date(); S.cal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); return; }
   const dg = e.target.closest('[data-dash]');
-  if (dg) { S.dashGroup = dg.dataset.dash; localStorage.setItem('pm.dashGroup', S.dashGroup); render(); return; }
+  if (dg) { S.dashGroup = dg.dataset.dash; localStorage.setItem('pm.dashGroup2', S.dashGroup); render(); return; }
   const sec = e.target.closest('[data-sec]');
   if (sec) { const set = new Set(JSON.parse(localStorage.getItem('pm.sec') || '[]')); const k = sec.dataset.sec; set.has(k) ? set.delete(k) : set.add(k); localStorage.setItem('pm.sec', JSON.stringify([...set])); render(); return; }
   const row = e.target.closest('[data-open]');
