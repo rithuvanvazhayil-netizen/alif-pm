@@ -18,6 +18,7 @@ const S = {
   group: localStorage.getItem('pm.group') || 'date',
   f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' },
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
+  reviewGroup: localStorage.getItem('pm.reviewGroup') ?? '',
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
   mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
@@ -1921,8 +1922,11 @@ function hero(page) {
 }
 function reviewPanel() {
   if (!isAdmin()) return '';
-  const list = toReview();
-  return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf('design_completed').color)}"></span><b>${list.length ? `${list.length} email${list.length > 1 ? 's' : ''} to review` : 'Nothing waiting for your review'}</b><span>Design completed and internal review</span></div>
+  const all = toReview(); const g = S.reviewGroup || '';
+  const cnt = (k) => all.filter((t) => !k || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === k).length;
+  const list = all.filter((t) => !g || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === g);
+  return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf('design_completed').color)}"></span><b>${list.length ? `${list.length} email${list.length > 1 ? 's' : ''} to review` : 'Nothing waiting for your review'}</b>
+    <span class="tabs seg">${[['', 'All'], ['main', 'Main brands'], ['ltv', 'LTV Lab']].map(([k, l]) => `<button data-rgroup="${k}" class="${g === k ? 'on' : ''}">${l} ${cnt(k)}</button>`).join('')}</span></div>
     ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span></div>`).join('')}</section>`;
 }
 function pickTile(key) {
@@ -2526,6 +2530,8 @@ document.addEventListener('click', async (e) => {
   if (qa) { if (S.qadd !== qa.dataset.qadd) S.qaddDraft = ''; S.qadd = qa.dataset.qadd; render(); document.querySelector('.qadd input[name=title]')?.focus(); return; }
   const cl = e.target.closest('[data-cal]');
   if (cl) { const n = +cl.dataset.cal; const m = S.cal || new Date(); S.cal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); return; }
+  const rg = e.target.closest('[data-rgroup]');
+  if (rg) { S.reviewGroup = rg.dataset.rgroup; localStorage.setItem('pm.reviewGroup', S.reviewGroup); render(); return; }
   const dg = e.target.closest('[data-dash]');
   if (dg) { S.dashGroup = dg.dataset.dash; localStorage.setItem('pm.dashGroup2', S.dashGroup); render(); return; }
   const sec = e.target.closest('[data-sec]');
