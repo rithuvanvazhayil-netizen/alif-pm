@@ -827,3 +827,40 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .col .add-row { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 8px; color: var(--muted); font-size: 14px; margin-top: 4px; }
 .col .add-row:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 .col.over, .col.drop { outline: 2px solid #579dff; outline-offset: -2px; background: color-mix(in srgb, #579dff 14%, #101214); }
+
+/* ---------- Trello-style card window ---------- */
+.drawer-bg { background: rgba(0,0,0,.62); }
+.drawer { max-width: 1080px; top: 40px; bottom: 40px; border-radius: 12px; background: #fff; box-shadow: 0 8px 12px rgba(9,30,66,.15), 0 0 1px rgba(9,30,66,.31); }
+[data-theme="dark"] .drawer { background: #282e33; box-shadow: 0 8px 12px rgba(3,4,4,.37), 0 0 1px rgba(3,4,4,.5); }
+.drawer-head { border: 0; padding: 14px 16px 6px 24px; }
+.drawer-head .btn { background: color-mix(in srgb, var(--text) 8%, transparent); border: 0; border-radius: 8px; color: var(--text); }
+.drawer-head .btn:hover { background: color-mix(in srgb, var(--text) 14%, transparent); }
+.drawer-head .btn.danger { color: #f87168; }
+.drawer-body { padding: 8px 32px 48px 28px; }
+.title-show { font-size: 24px; font-weight: 600; letter-spacing: 0; line-height: 1.25; margin: 6px 0 14px; }
+/* the status sits first, as the coloured list pill at the top of a Trello card */
+.next-row { margin: 0 0 18px; }
+.status-btn { border: 0; border-radius: 8px; background: color-mix(in srgb, var(--text) 10%, transparent); font-weight: 600; padding: 7px 12px; }
+.status-btn:hover { background: color-mix(in srgb, var(--text) 16%, transparent); }
+.next-row .btn { border: 0; border-radius: 8px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.next-row .btn.primary { background: #579dff; color: #1d2125; }
+.tag-row { margin-bottom: 14px; }
+.main-link { border: 0; border-radius: 8px; background: color-mix(in srgb, var(--text) 8%, transparent); min-height: 40px; font-weight: 500; }
+.main-link:hover { background: color-mix(in srgb, var(--text) 14%, transparent); }
+.main-link.missing { border: 0; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.props { grid-template-columns: 110px 1fr; }
+.props > .k { font-weight: 600; font-size: 12px; color: var(--muted); }
+.props select, .props input { background: color-mix(in srgb, var(--text) 8%, transparent); margin-left: 0; border-radius: 6px; }
+.props select:hover, .props input:hover { background: color-mix(in srgb, var(--text) 14%, transparent); }
+.due-input.late { background: #c9372c !important; color: #fff; }
+.due-input.today { background: #e2b203 !important; color: #1d2125; }
+.section-title { border: 0; padding-top: 0; margin: 26px 0 10px; font-size: 16px; font-weight: 600; }
+.section-title .btn { background: color-mix(in srgb, var(--text) 8%, transparent); border: 0; border-radius: 8px; }
+.doc { font-size: 14px; line-height: 1.6; }
+.more-toggle { border-radius: 8px; padding: 6px 10px; background: color-mix(in srgb, var(--text) 8%, transparent); border: 0; }
+/* right side: Comments and activity */
+.t-side { background: transparent; border-left: 1px solid color-mix(in srgb, var(--text) 12%, transparent); padding: 14px 20px 40px; }
+.t-side::before { content: "Comments and activity"; display: block; font-size: 16px; font-weight: 600; margin: 0 0 14px; padding-top: 4px; }
+.t-side .comment-form textarea { border-radius: 8px; background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--text) 14%, transparent); }
+.bubble { background: color-mix(in srgb, var(--text) 7%, transparent); border: 0; border-radius: 8px; }
+.t-side .comment .by { font-weight: 600; }
