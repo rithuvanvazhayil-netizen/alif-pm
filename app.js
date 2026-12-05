@@ -54,21 +54,24 @@ function flowFor(task) {
 }
 // LTV Lab design emails: only the admin can take one past internal review (the database enforces this too)
 const REVIEW = 'internal_review';
+// where the admin reviews: LTV Lab = Internal review; main brands = Design completed (the designer finishing it is the cue)
+const gateKey = (task) => (brandOf(task.brand_id)?.brand_group === 'ltv' ? REVIEW : typeOf(task.type).needs_design ? 'design_completed' : null);
+const isReviewable = (t) => t.status === gateKey(t);
 function needsApproval(task, status) {
   if (isAdmin()) return false;
-  const flow = flowFor(task); const gate = flow.findIndex((s) => s.key === REVIEW);
+  const flow = flowFor(task); const gate = flow.findIndex((s) => s.key === gateKey(task));
   if (gate === -1) return false;
   const from = flow.findIndex((s) => s.key === task.status); const to = flow.findIndex((s) => s.key === status);
   return from <= gate && to > gate;
 }
-const APPROVAL_MSG = 'Move it to Internal review. Your admin approves it from there.';
+const approvalMsg = (task) => `Move it to ${statusOf(gateKey(task)).label}. Your admin approves it from there.`;
 function blockedMove(task, status) {
   if (!flowFor(task).some((s) => s.key === status)) {
     return status === REVIEW && typeOf(task.type).needs_design ? 'Internal review is only for LTV Lab brands.' : `${typeOf(task.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`;
   }
-  return needsApproval(task, status) ? APPROVAL_MSG : '';
+  return needsApproval(task, status) ? approvalMsg(task) : '';
 }
-const toReview = () => [...S.tasks.values()].filter((t) => t.status === REVIEW && !brandOf(t.brand_id)?.archived)
+const toReview = () => [...S.tasks.values()].filter((t) => isReviewable(t) && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
 function nextStatus(task) {
   const flow = flowFor(task);
@@ -1917,9 +1920,9 @@ function hero(page) {
   </section>`;
 }
 function reviewPanel() {
-  if (!isAdmin() || !S.statuses.some((s) => s.key === REVIEW)) return '';
+  if (!isAdmin()) return '';
   const list = toReview();
-  return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf(REVIEW).color)}"></span><b>${list.length ? `${list.length} email${list.length > 1 ? 's' : ''} to review` : 'Nothing waiting for your review'}</b><span>LTV Lab internal review</span></div>
+  return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf('design_completed').color)}"></span><b>${list.length ? `${list.length} email${list.length > 1 ? 's' : ''} to review` : 'Nothing waiting for your review'}</b><span>Design completed and internal review</span></div>
     ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span></div>`).join('')}</section>`;
 }
 function pickTile(key) {
@@ -2131,8 +2134,8 @@ function renderDrawer() {
 
       <div class="next-row">
         <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}</button>
-        ${next && !needsApproval(t, next) ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">${t.status === REVIEW ? 'Approve → ' + esc(statusOf(next).label) : 'Move to ' + esc(statusOf(next).label) + ' →'}</button>` : ''}
-        ${t.status === REVIEW ? (isAdmin() ? `<button class="btn small" data-act="needsChanges" data-id="${t.id}">Needs changes</button>` : '<span class="wait-note">Waiting for review</span>') : ''}
+        ${next && !needsApproval(t, next) ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">${isReviewable(t) ? 'Approve → ' + esc(statusOf(next).label) : 'Move to ' + esc(statusOf(next).label) + ' →'}</button>` : ''}
+        ${isReviewable(t) ? (isAdmin() ? `<button class="btn small" data-act="needsChanges" data-id="${t.id}">Needs changes</button>` : '<span class="wait-note">Waiting for review</span>') : ''}
       </div>
 
       <div class="main-links">
