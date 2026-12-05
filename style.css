@@ -860,7 +860,8 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .more-toggle { border-radius: 8px; padding: 6px 10px; background: color-mix(in srgb, var(--text) 8%, transparent); border: 0; }
 /* right side: Comments and activity */
 .t-side { background: transparent; border-left: 1px solid color-mix(in srgb, var(--text) 12%, transparent); padding: 14px 20px 40px; }
-.t-side::before { content: "Comments and activity"; display: block; font-size: 16px; font-weight: 600; margin: 0 0 14px; padding-top: 4px; }
 .t-side .comment-form textarea { border-radius: 8px; background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--text) 14%, transparent); }
 .bubble { background: color-mix(in srgb, var(--text) 7%, transparent); border: 0; border-radius: 8px; }
 .t-side .comment .by { font-weight: 600; }
+.due-input { width: auto; }
+.side-title b { font-size: 16px; font-weight: 600; }
