@@ -2741,7 +2741,7 @@ setInterval(() => { if (!document.hidden && !document.activeElement?.dataset?.ke
 // Everyone gets new versions without doing anything: compare the published version numbers with the ones running.
 const RUNNING = {
   app: new URL(import.meta.url).searchParams.get('v') || '',
-  css: new URL(document.querySelector('link[rel=stylesheet]')?.href || location.href).searchParams.get('v') || '',
+  css: new URL(document.querySelector('link[rel=stylesheet][href*="style.css"]')?.href || location.href).searchParams.get('v') || '',
 };
 let updateReady = false; let checkedAt = 0;
 const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || S.padd || S.pcdraft || ptimers.size || S.cfiles.length || S.editComment || S.route.task || S.qadd
