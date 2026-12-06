@@ -865,3 +865,8 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .t-side .comment .by { font-weight: 600; }
 .due-input { width: auto; }
 .side-title b { font-size: 16px; font-weight: 600; }
+/* long links (Slack, docs) stay inside their button and end in "…" */
+.main-links > * { min-width: 0; }
+a.main-link { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; line-height: 24px; }
+a.main-link svg { display: inline-block; vertical-align: -3px; margin-right: 8px; }
+a.main-link span { margin-left: 8px; }
