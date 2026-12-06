@@ -890,3 +890,9 @@ a.main-link span { margin-left: 8px; }
 .pcard .copy-link { top: auto; bottom: 6px; right: 6px; }
 .pcard:hover .ptitle, .pcard.done .ptitle { padding-left: 0; }
 .pcard .ptitle { padding-right: 22px; }
+/* Trello badge colours: solid fill, readable text (the old ".late" red text rule was winning) */
+.card .cfoot .chip.late, .card .cfoot .chip.due.late { background: #c9372c !important; color: #fff !important; font-weight: 500; }
+.card .cfoot .chip.today, .card .cfoot .chip.due.today { background: #e2b203 !important; color: #1d2125 !important; font-weight: 500; }
+.card .cfoot .chip.done, .card .cfoot .chip.due.done { background: #4bce97 !important; color: #1d2125 !important; font-weight: 500; }
+.card .cfoot .chip.late svg, .card .cfoot .chip.today svg, .card .cfoot .chip.done svg { color: inherit; }
+.row .when.due.late { color: #f87168 !important; }
