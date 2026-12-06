@@ -924,3 +924,73 @@ a.main-link span { margin-left: 8px; }
 .drawer .section-title .btn { height: 28px; padding: 0 10px; }
 .drawer .more-toggle { width: 100%; justify-content: flex-start; margin-top: 18px; }
 .drawer .people label { height: 32px; display: inline-flex; align-items: center; border-radius: 8px; }
+
+/* ======================================================================
+   Trello match (v43): board cards with label bars, blue selected ring, hover pencil;
+   card window with list button, section icons in a left gutter, captions above fields.
+   ====================================================================== */
+:root { --tline: color-mix(in srgb, var(--text) 24%, transparent); --tfill: color-mix(in srgb, var(--text) 9%, transparent); --tring: #0c66e4; }
+[data-theme="dark"] { --tring: #85b8ff; }
+
+/* ---- board cards ---- */
+.col .card { position: relative; padding: 8px 12px 8px; gap: 6px; cursor: pointer; }
+.col .card .t { font-size: 14px; font-weight: 400; line-height: 20px; }
+.col .card:hover, .col .card.sel, .col .card:focus-visible { box-shadow: none; outline: 2px solid var(--tring); outline-offset: 0; }
+.col-head { font-size: 16px; font-weight: 600; }
+/* labels become Trello's slim colour bars; the name shows on hover */
+.card .tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+.card .tags .tag { font-size: 0; line-height: 0; width: 40px; height: 8px; padding: 0; border-radius: 4px; background: #579dff; color: transparent; border: 0; }
+.card .tags .tag-design { background: #9f8fef; } .card .tags .tag-plain { background: #579dff; } .card .tags .tag-sms { background: #4bce97; }
+.card .tags .tag-flow { background: #fea362; } .card .tags .tag-camp { background: #60c6d2; }
+.card .tags .tag.label { background: var(--l); }
+/* hover pencil, top right */
+.col .card:not(.pcard)::after { content: ""; position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border-radius: 50%; opacity: 0; transition: opacity .1s; pointer-events: none;
+  background: color-mix(in srgb, var(--text) 12%, var(--bg)) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238c9bab' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 3.5 12.5 6.5M3 13l.8-3L11 2.8a1.4 1.4 0 0 1 2 0l.2.2a1.4 1.4 0 0 1 0 2L6 12.2z'/%3E%3C/svg%3E") center/16px no-repeat; }
+.col .card:not(.pcard):hover::after { opacity: 1; }
+.card .cfoot { gap: 14px; color: var(--muted); }
+.card .cfoot .ci { display: inline-flex; align-items: center; gap: 4px; }
+
+/* ---- card window ---- */
+.drawer-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 10px 24px; }
+.drawer-head .status-btn { order: -2; height: 32px; padding: 0 10px 0 12px; border: 2px solid transparent; border-radius: 8px; font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; background: var(--tfill); }
+.drawer-head .status-btn:hover, .drawer-head .status-btn:focus-visible { border-color: var(--tring); }
+.drawer-head .status-btn .caret { font-size: 11px; opacity: .8; }
+.drawer-head .crumb { margin-left: 12px; }
+.drawer-head .x-close { width: 32px; height: 32px; padding: 0; border-radius: 8px; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; }
+.t-main { padding: 6px 28px 48px 28px; }
+.t-main > *:not(.banner) { margin-left: 36px; }
+.title-show { font-size: 28px; font-weight: 600; line-height: 1.2; margin: 6px 0 18px 36px; }
+.fld-cap { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
+.drawer .fields { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 18px 0 14px; }
+.drawer .fld.wide { margin-bottom: 8px; }
+.drawer .fld .time-pair { display: inline-flex; gap: 8px; align-items: center; }
+.drawer .fld .due-note { display: block; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.drawer .fld input[type=date], .drawer .fld input[type=time] { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--tline); background: transparent; color: var(--text); font: inherit; font-size: 14px; }
+.drawer .fld input[type=date] { width: 150px; } .drawer .fld input[type=time] { width: 120px; }
+/* labels: solid colour chips, like Trello's card back */
+.drawer .tag-row { margin-bottom: 14px; }
+.drawer .tag-pick, .drawer .tag.label { color: #1d2125; background: #8c9bab; font-weight: 600; border-radius: 4px; height: 32px; padding: 0 12px; }
+.drawer .tag-pick.tag-design { background: #9f8fef; } .drawer .tag-pick.tag-plain { background: #579dff; } .drawer .tag-pick.tag-sms { background: #4bce97; }
+.drawer .tag-pick.tag-flow { background: #fea362; } .drawer .tag-pick.tag-camp { background: #60c6d2; }
+.drawer .tag-pick:not([class*="tag-"]) { background: var(--tfill); color: var(--text); }
+.drawer .tag.label { background: color-mix(in srgb, var(--l) 78%, #000); color: #fff; }
+.drawer .tag.add { background: var(--tfill); color: var(--text); font-weight: 500; }
+/* action buttons: outlined, quiet */
+.drawer a.main-link, .drawer button.main-link, .drawer .next-row .btn:not(.primary), .drawer .more-toggle { background: transparent; border: 1px solid var(--tline); }
+.drawer a.main-link:hover, .drawer button.main-link:hover, .drawer .next-row .btn:not(.primary):hover, .drawer .more-toggle:hover { background: var(--tfill); }
+/* sections: icon hangs in the left gutter */
+.drawer .section-title { position: relative; display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; margin: 26px 0 10px 36px; }
+.drawer .section-title .btn { margin-left: auto; height: 32px; padding: 0 12px; border: 1px solid var(--tline); background: transparent; }
+.drawer .section-title .btn:hover { background: var(--tfill); }
+.sico { position: absolute; left: -36px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; display: inline-flex; color: var(--text); font-style: normal; }
+.sico svg { width: 20px; height: 20px; }
+.drawer .doc { font-size: 14px; line-height: 1.6; }
+.drawer .doc.clamped { max-height: 170px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 50%, transparent); mask-image: linear-gradient(#000 50%, transparent); }
+.show-more { display: flex; align-items: center; justify-content: center; gap: 6px; width: calc(100% - 36px); height: 36px; margin: 8px 0 0 36px; border: 1px solid var(--tline); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
+.show-more:hover { background: var(--tfill); }
+/* comments and activity */
+.t-side { padding: 16px 20px 40px; }
+.t-side .comment .av { width: 32px; height: 32px; }
+.t-side .bubble { border-radius: 8px; box-shadow: 0 1px 1px rgba(3,4,4,.35); background: color-mix(in srgb, var(--text) 8%, transparent); padding: 8px 12px; }
+.t-side .comment .by b { font-weight: 700; }
+.t-side .comment .by .when, .t-side .comment .by time { text-decoration: underline; color: #579dff; font-size: 12px; }

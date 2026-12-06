@@ -389,7 +389,7 @@ function renderPersonalDrawer(el) {
       <button class="btn small ghost" data-act="pdup" data-id="${t.id}">Duplicate</button>
       <button class="btn small ${t.archived ? '' : 'ghost'}" data-act="${t.archived ? 'prestore' : 'parch'}" data-id="${t.id}">${t.archived ? 'Restore' : 'Archive'}</button>
       <button class="btn small ghost danger" data-act="pdel" data-id="${t.id}">Delete</button>
-      <button class="btn small ghost" data-act="closeTask">Close</button></div>
+      <button class="btn small ghost x-close" data-act="closeTask" aria-label="Close" title="Close">✕</button></div>
     <div class="drawer-cols">
     <div class="drawer-body t-main">
       ${t.archived ? '<div class="banner" style="margin:0 0 14px">This task is archived. Restore it to bring it back to the board.</div>' : ''}
@@ -1024,7 +1024,7 @@ async function removePreview(id) {
 const labelsOf = (t) => (t.label_ids || []).map((id) => S.labels.find((l) => l.id === id)).filter(Boolean);
 const LABEL_COLORS = ['#16a34a', '#ca8a04', '#ea580c', '#dc2626', '#db2777', '#7c3aed', '#2563eb', '#0d9488'];
 const safeColor = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? c : '#6366f1');
-const labelChips = (t) => labelsOf(t).map((l) => `<span class="tag label" style="--l:${safeColor(l.color)}">${esc(l.name)}</span>`).join('');
+const labelChips = (t) => labelsOf(t).map((l) => `<span class="tag label" style="--l:${safeColor(l.color)}" title="${esc(l.name)}">${esc(l.name)}</span>`).join('');
 function tagMenu(btn) {
   document.querySelector('.popover')?.remove();
   const box = document.createElement('div'); box.className = 'popover tag-pop';
@@ -1123,7 +1123,7 @@ const flag = (p) => p === 'urgent' ? '<span class="flag" title="Urgent">!!</span
 const TYPE_TAG = { design: ['Design', 'tag-design'], plain_text: ['Plain text', 'tag-plain'], sms: ['SMS', 'tag-sms'] };
 const kind = (t) => {
   const ty = TYPE_TAG[t.type];
-  return `<span class="tags">${ty ? `<span class="tag ${ty[1]}">${ty[0]}</span>` : ''}${t.category ? `<span class="tag ${t.category === 'flow' ? 'tag-flow' : 'tag-camp'}">${t.category === 'flow' ? 'Flow' : 'Campaign'}</span>` : ''}${labelChips(t)}</span>`;
+  return `<span class="tags">${ty ? `<span class="tag ${ty[1]}" title="${ty[0]}">${ty[0]}</span>` : ''}${t.category ? `<span class="tag ${t.category === 'flow' ? 'tag-flow' : 'tag-camp'}" title="${t.category === 'flow' ? 'Flow' : 'Campaign'}">${t.category === 'flow' ? 'Flow' : 'Campaign'}</span>` : ''}${labelChips(t)}</span>`;
 };
 
 // ---- brand logo (image with a letter tile behind it, so a broken image never shows)
@@ -2055,7 +2055,7 @@ function boardView(list) {
     const items = list.filter((t) => t.status === s.key);
     S.groupIds.set(s.key, items.map((t) => t.id));
     return `<div class="col" data-col="${esc(s.key)}"><div class="col-head"><span class="dot ${s.is_done ? 'full' : ''}" style="--c:${esc(s.color)}"></span>${esc(s.label)} <span class="n">${items.length}</span><button class="list-more" data-act="listMenu" data-id="${esc(s.key)}" title="List options" aria-label="List options">⋯</button></div>
-      <div class="col-body">${items.map((t) => { const cover = coverUrl(t.cover_path); return `<div class="card" data-open="${t.id}" data-drag="${t.id}">
+      <div class="col-body">${items.map((t) => { const cover = coverUrl(t.cover_path); return `<div class="card ${S.route.task === t.id ? 'sel' : ''}" data-open="${t.id}" data-drag="${t.id}">
         ${t.cover_path ? `<div class="cover">${cover ? `<img src="${esc(cover)}" alt="Design preview" loading="lazy" draggable="false">` : ''}</div>` : ''}
         ${kind(t)}
         <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
@@ -2112,7 +2112,7 @@ function renderDrawer() {
     if (x === document.activeElement || pending.has(id + ':' + x.dataset.field)) keepVals[x.dataset.field] = x.value;
   });
   const wasEditing = el.dataset.task === id && S.editDesc;
-  if (el.dataset.task !== id) { S.editDesc = false; S.editLink = null; S.moreOpen = false; }
+  if (el.dataset.task !== id) { S.editDesc = false; S.editLink = null; S.moreOpen = false; S.docOpen = false; }
   if (el.dataset.task !== id) { const fresh = !el.dataset.task; el.className = fresh ? 'opening' : ''; if (fresh) { clearTimeout(renderDrawer.t); renderDrawer.t = setTimeout(() => { el.className = ''; }, 450); } }
   if (el.dataset.task !== id) { el.innerHTML = ''; el._html = null; }
   el.dataset.task = id;
@@ -2126,16 +2126,18 @@ function renderDrawer() {
   paint(el, `<div class="drawer-bg" data-act="closeTask"></div>
   <div class="drawer" role="dialog" aria-label="Task">
     <div class="drawer-head">
+      <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)} <span class="caret">▾</span></button>
       <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
       <button class="btn small link-main" data-act="copyLink" data-id="${t.id}">${ICON_LINK}Copy link</button>
       <button class="btn small ghost" data-act="dupTask" data-id="${t.id}">Duplicate</button>
       ${!isAdmin() ? '' : t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
       ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
-      <button class="btn small ghost" data-act="closeTask">Close</button></div>
+      <button class="btn small ghost x-close" data-act="closeTask" aria-label="Close" title="Close">✕</button></div>
     <div class="drawer-cols">
     <div class="drawer-body t-main">
       ${t.archived ? `<div class="banner" style="margin:0 0 14px">This task is archived. ${isAdmin() ? 'Restore it to bring it back to the lists.' : 'Ask your admin if it should come back.'}</div>` : ''}
       <h1 class="title-show">${esc(short)}</h1>
+      <div class="fld-cap">Labels</div>
       <div class="tag-row">
         <select class="tag-pick ${TYPE_TAG[t.type]?.[1] || ''}" data-field="type" title="Type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
         <select class="tag-pick ${t.category === 'flow' ? 'tag-flow' : ''}" data-field="category" title="Campaign or flow">${opt('campaign', 'Campaign', t.category || '')}${opt('flow', 'Flow', t.category || '')}${opt('', 'Not an email', t.category || '')}</select>
@@ -2144,7 +2146,6 @@ function renderDrawer() {
       </div>
 
       <div class="next-row">
-        <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)}</button>
         ${next && !needsApproval(t, next) ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">${isReviewable(t) ? 'Approve → ' + esc(statusOf(next).label) : 'Move to ' + esc(statusOf(next).label) + ' →'}</button>` : ''}
         ${isReviewable(t) ? (isAdmin() ? `<button class="btn small" data-act="needsChanges" data-id="${t.id}">Needs changes</button>` : '<span class="wait-note">Waiting for review</span>') : ''}
       </div>
@@ -2154,18 +2155,18 @@ function renderDrawer() {
         ${linkSlot(figmaUrl, 'figma_url', 'Figma', ICON.image, 'Paste the Figma link')}
       </div>
 
-      <div class="props">
-        <div class="k">Send</div><div class="v"><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
-        <div class="k">Due</div><div class="v"><span class="time-pair"><input type="date" data-field="due_date" class="due-input ${dueCls(t)}" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></span><span class="due-note">${t.send_at ? 'Set 10 days before the send date' : 'Add a send date and this fills in'}</span></div>
-        <div class="k">Assigned</div><div class="v"><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
+      <div class="fields">
+        <div class="fld"><div class="fld-cap">Send date</div><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
+        <div class="fld"><div class="fld-cap">Due date</div><span class="time-pair"><input type="date" data-field="due_date" class="due-input ${dueCls(t)}" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></span><span class="due-note">${t.send_at ? '10 days before the send date' : 'Add a send date and this fills in'}</span></div>
       </div>
+      <div class="fld wide"><div class="fld-cap">Members</div><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
 
-      <div class="section-title">Description <button class="btn small ghost" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
+      <div class="section-title"><i class="sico">${ICON.lines}</i>Description <button class="btn small ghost" data-act="toggleDesc">${wasEditing ? 'Done' : 'Edit'}</button></div>
       ${wasEditing
         ? `<textarea class="input" data-field="description" data-keep="desc" placeholder="Brief, subject lines, copy, notes for the designer…">${esc(t.description)}</textarea>`
-        : `<div class="doc">${renderDoc(t.description)}</div>`}
+        : `<div class="doc ${(t.description || '').length > 500 && !S.docOpen ? 'clamped' : ''}">${renderDoc(t.description)}</div>${(t.description || '').length > 500 ? `<button class="show-more" data-act="docMore">${S.docOpen ? '︿ Show less' : '﹀ Show more'}</button>` : ''}`}
 
-      <div class="section-title">Design preview <span class="head-actions"><button class="btn small ghost" data-act="pickCover">${t.cover_path ? 'Replace' : 'Add image'}</button>${t.cover_path ? `<button class="btn small ghost" data-act="removeCover" data-id="${t.id}">Remove</button>` : ''}</span><input type="file" id="coverFile" accept="image/*" hidden></div>
+      <div class="section-title"><i class="sico">${ICON.image}</i>Design preview <span class="head-actions"><button class="btn small ghost" data-act="pickCover">${t.cover_path ? 'Replace' : 'Add image'}</button>${t.cover_path ? `<button class="btn small ghost" data-act="removeCover" data-id="${t.id}">Remove</button>` : ''}</span><input type="file" id="coverFile" accept="image/*" hidden></div>
       ${t.cover_path ? `<div class="preview">${coverUrl(t.cover_path) ? `<a href="${esc(coverUrl(t.cover_path))}" target="_blank" rel="noopener" title="Open full size"><img src="${esc(coverUrl(t.cover_path))}" alt="Design preview"></a>` : '<span>Loading preview…</span>'}</div>` : ''}
 
       <button class="more-toggle" data-act="moreDetails" aria-expanded="${S.moreOpen ? 'true' : 'false'}">${S.moreOpen ? '▾' : '▸'} More details</button>
@@ -2509,6 +2510,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
       else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
       else if (act === 'needsChanges') { await setStatus(id, 'design_needed'); document.querySelector('#extras textarea')?.focus(); toast('Back to Design needed. Write what to change in the comments.'); }
+      else if (act === 'docMore') { S.docOpen = !S.docOpen; render(); }
       else if (act === 'moreDetails') { S.moreOpen = !S.moreOpen; render(); }
       else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
       else if (act === 'editPerson') personModal(id);
