@@ -896,3 +896,31 @@ a.main-link span { margin-left: 8px; }
 .card .cfoot .chip.done, .card .cfoot .chip.due.done { background: #4bce97 !important; color: #1d2125 !important; font-weight: 500; }
 .card .cfoot .chip.late svg, .card .cfoot .chip.today svg, .card .cfoot .chip.done svg { color: inherit; }
 .row .when.due.late { color: #f87168 !important; }
+
+/* ---------- Card window: every control the same height, one rhythm, like Trello ---------- */
+.drawer-body { padding: 8px 28px 48px; }
+.title-show { margin: 4px 0 16px; }
+.drawer .tag-row, .drawer .next-row, .drawer .main-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+.drawer .tag-pick, .drawer .tag.add, .drawer .tag.label, .drawer .status-btn, .drawer .next-row .btn, .drawer a.main-link, .drawer button.main-link, .drawer .more-toggle {
+  height: 32px; min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; line-height: 1; width: auto;
+  background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text);
+}
+.drawer .tag-pick { appearance: none; padding-right: 8px; }
+.drawer .tag-pick.tag-flow, .drawer .tag-pick.tag-design { font-weight: 600; }
+.drawer .main-links > .main-slot { display: contents; }
+.drawer .main-link { justify-content: flex-start; max-width: 100%; }
+.drawer .main-link.missing { border: 0; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+.drawer a.main-link { display: inline-flex; line-height: 1; overflow: hidden; }
+.drawer a.main-link svg { vertical-align: 0; margin: 0; }
+.drawer .status-btn { font-weight: 600; }
+.drawer .props { grid-template-columns: 84px 1fr; row-gap: 10px; margin-top: 18px; }
+.drawer .props > .k { font-size: 12px; font-weight: 700; color: var(--muted); padding: 0; align-self: center; }
+.drawer .props > .v { min-height: 32px; gap: 8px; }
+.drawer .props select, .drawer .props input[type=date], .drawer .props input[type=time] { height: 32px; padding: 0 10px; border-radius: 8px; background: color-mix(in srgb, var(--text) 9%, transparent); }
+.drawer .props input[type=date] { width: 150px; } .drawer .props input[type=time] { width: 130px; }
+.due-input.late { background: color-mix(in srgb, #c9372c 45%, transparent) !important; color: #fff !important; }
+.due-input.today { background: color-mix(in srgb, #e2b203 45%, transparent) !important; color: var(--text) !important; }
+.drawer .section-title { margin: 24px 0 8px; font-size: 16px; }
+.drawer .section-title .btn { height: 28px; padding: 0 10px; }
+.drawer .more-toggle { width: 100%; justify-content: flex-start; margin-top: 18px; }
+.drawer .people label { height: 32px; display: inline-flex; align-items: center; border-radius: 8px; }

@@ -213,9 +213,11 @@ async function loadPersonal() {
 const failed = (r) => { if (r.error) toast('Not saved: ' + errMsg(r.error), { error: true }); return !!r.error; };
 const pget = (id) => S.mineList.find((x) => x.id === id);
 const pput = (row) => { S.mineList = S.mineList.map((x) => (x.id === row.id ? row : x)); };
-const doneFields = (done) => ({ done, done_at: done ? new Date().toISOString() : null, sort_order: null });
-async function addPersonal(title, done) {
-  const r = await sb.from('personal_tasks').insert({ title, ...doneFields(done) }).select().single();
+const doneFields = (done) => ({ done, done_at: done ? new Date().toISOString() : null, in_progress: false, sort_order: null });
+const statusFields = (key) => ({ ...doneFields(key === 'done'), in_progress: key === 'progress' });
+const pstatus = (t) => (t.done ? 'done' : t.in_progress ? 'progress' : 'todo');
+async function addPersonal(title, key) {
+  const r = await sb.from('personal_tasks').insert({ title, ...statusFields(key) }).select().single();
   if (failed(r)) return false;
   S.mineList = [...S.mineList, r.data]; render(); return true;
 }
@@ -249,7 +251,7 @@ async function pduplicate(id) {
 }
 const plink = (id) => `${location.origin}${location.pathname}#/personal/t/${id}`;
 
-const PCOLS = [['todo', 'To do', '#f5a524'], ['done', 'Complete', '#30a46c']];
+const PCOLS = [['todo', 'To do', '#f5a524'], ['progress', 'In progress', '#579dff'], ['done', 'Complete', '#30a46c']];
 const prioRank = (p) => ({ urgent: 0, high: 1, normal: 2, low: 3 })[p] ?? 4;
 const dateOnly = (d) => (d ? new Date(d + 'T00:00:00') : null);
 function dueText(t) {
@@ -267,8 +269,9 @@ function pshown() {
   return S.mineList.filter((t) => !!t.archived === arch && (!q || (t.title + ' ' + (t.notes || '')).toLowerCase().includes(q)));
 }
 // tasks arranged by hand come first, then priority, then due date
-function psorted(done) {
-  const list = pshown().filter((t) => t.done === done);
+function psorted(key) {
+  const done = key === 'done';
+  const list = pshown().filter((t) => pstatus(t) === key);
   const byRule = (a, b) => (done ? String(b.done_at).localeCompare(String(a.done_at))
     : prioRank(a.priority) - prioRank(b.priority) || String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || String(a.created_at).localeCompare(String(b.created_at)));
   return list.sort((a, b) => {
@@ -287,7 +290,7 @@ function personalBoard() {
       <div class="t ptitle">${esc(t.title)}</div>
       ${t.due_date || t.notes ? `<div class="cfoot">${dueChip(t)}${t.notes ? `<span class="ci" title="Has details">${ICON.lines}</span>` : ''}</div>` : ''}${plinkBtn(t)}</div>`;
   return `<div class="board pboard">${PCOLS.map(([key, label, color]) => {
-    const all = psorted(key === 'done');
+    const all = psorted(key);
     const items = key === 'done' && !S.pshowDone ? all.slice(0, 20) : all;
     return `<div class="col" data-col="p-${key}" data-pcol="${key}"><div class="col-head"><span class="dot ${key === 'done' ? 'full' : ''}" style="--c:${color}"></span>${label} <span class="n">${all.length}</span>${listMore(key)}</div>
       <div class="col-body">${items.map(card).join('')}${items.length < all.length ? `<button class="add-row" data-act="pshowDone">Show all ${all.length}</button>` : ''}</div>${qaddP(key)}</div>`;
@@ -299,7 +302,7 @@ function personalList() {
       <button class="pick" data-act="psel" data-id="${t.id}" aria-label="Select task"></button>${pcheck(t)}
       <span class="title">${esc(t.title)}</span>${plinkBtn(t)}${prioTag(t)}
       <span class="when ${pLate(t) ? 'late' : ''}">${esc(dueText(t))}</span></div>`;
-  const groups = PCOLS.map(([key, label]) => ({ key, label, items: psorted(key === 'done') }));
+  const groups = PCOLS.map(([key, label]) => ({ key, label, items: psorted(key) }));
   if (arch && !groups.some((g) => g.items.length)) return '<div class="banner">Archived tasks are hidden from the board.</div><div class="empty">Nothing archived.</div>';
   return (arch ? '<div class="banner">Archived tasks are hidden from the board. Open one to restore it, or select several.</div>' : '')
     + groups.map((g) => `<div class="group"><div class="group-head"><span class="chev">▾</span>${g.label} <span class="n">${g.items.length}</span>${listMore(g.key)}</div>
@@ -333,7 +336,7 @@ function personalToolbar(kit) {
 }
 function pmenu(btn, key) {
   document.querySelector('.popover')?.remove();
-  const items = psorted(key === 'done');
+  const items = psorted(key);
   const box = document.createElement('div'); box.className = 'popover';
   box.innerHTML = items.length ? [
     `<button data-act="pselAll" data-id="${key}">Select all tasks</button>`,
@@ -351,7 +354,7 @@ function personalBulk(el) {
   document.body.classList.add('selecting');
   paint(el, `<div class="bulk"><b>${ids.length} selected</b>
     ${S.ptab === 'archived' ? '<button class="btn small" data-act="pbulk" data-id="restore">Restore</button>'
-      : '<button class="btn small" data-act="pbulk" data-id="done">Complete</button><button class="btn small" data-act="pbulk" data-id="todo">To do</button><button class="btn small" data-act="pbulk" data-id="archive">Archive</button>'}
+      : '<button class="btn small" data-act="pbulk" data-id="done">Complete</button><button class="btn small" data-act="pbulk" data-id="progress">In progress</button><button class="btn small" data-act="pbulk" data-id="todo">To do</button><button class="btn small" data-act="pbulk" data-id="archive">Archive</button>'}
     <button class="btn small ghost danger" data-act="pbulk" data-id="delete">Delete</button>
     <button class="btn small ghost" data-act="pbulk" data-id="clear" title="Clear selection">✕</button></div>`);
 }
@@ -378,7 +381,7 @@ function renderPersonalDrawer(el) {
   if (el.dataset.task !== t.id) { const fresh = !el.dataset.task; el.innerHTML = ''; el._html = null; el.dataset.task = t.id; el.className = fresh ? 'opening' : ''; S.editDesc = false; if (fresh) setTimeout(() => { el.className = ''; }, 450); }
   const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`;
   const links = urlsIn(t.notes).slice(0, 4);
-  const st = PCOLS[t.done ? 1 : 0];
+  const st = PCOLS.find((c) => c[0] === pstatus(t));
   paint(el, `<div class="drawer-bg" data-act="closeTask"></div>
   <div class="drawer" role="dialog" aria-label="Task">
     <div class="drawer-head"><span class="crumb"><a href="#/personal">Personal</a><span class="saved" id="psaved"></span></span>
@@ -392,7 +395,9 @@ function renderPersonalDrawer(el) {
       ${t.archived ? '<div class="banner" style="margin:0 0 14px">This task is archived. Restore it to bring it back to the board.</div>' : ''}
       <textarea class="ptitle-input" rows="1" data-pfield="title" data-keep="ptitle" maxlength="500" aria-label="Task title">${esc(t.title)}</textarea>
       <div class="next-row"><span class="status-btn"><span class="dot ${t.done ? 'full' : ''}" style="--c:${st[2]}"></span>${st[1]}</span>
-        <button class="btn primary small" data-act="ptoggle" data-id="${t.id}">${t.done ? 'Move back to To do' : 'Move to Complete →'}</button></div>
+        ${pstatus(t) === 'todo' ? `<button class="btn primary small" data-act="pstatus" data-id="${t.id}" data-to="progress">Move to In progress →</button>` : ''}
+        <button class="btn ${pstatus(t) === 'progress' ? 'primary ' : ''}small" data-act="${t.done ? 'pstatus' : 'ptoggle'}" data-id="${t.id}" ${t.done ? 'data-to="todo"' : ''}>${t.done ? 'Move back to To do' : 'Move to Complete →'}</button>
+        ${pstatus(t) === 'progress' ? `<button class="btn small" data-act="pstatus" data-id="${t.id}" data-to="todo">Back to To do</button>` : ''}</div>
       ${links.length ? `<div class="main-links">${links.map((u) => `<a class="main-link" href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${ICON.ext}${esc(linkLabel(u))}<span>↗</span></a>`).join('')}</div>` : ''}
       <div class="props">
         <div class="k">Priority</div><div class="v"><select data-pfield="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
@@ -484,7 +489,8 @@ function linkModal(id) {
 // every Personal button in one place
 async function pact(act, id, el) {
   const pop = () => document.querySelector('.popover')?.remove();
-  if (act === 'ptoggle') { const t = pget(id); if (t) await psave([id], doneFields(!t.done)); }
+  if (act === 'pstatus') { const to = el.dataset.to; if (pget(id) && to) await psave([id], statusFields(to)); }
+  else if (act === 'ptoggle') { const t = pget(id); if (t) await psave([id], doneFields(!t.done)); }
   else if (act === 'popen') go('#/personal/t/' + id);
   else if (act === 'pnew') personalModal();
   else if (act === 'pview') { S.plinks = false; S.padd = null; S.psel.clear(); go(id ? '#/personal/' + id : '#/personal'); }
@@ -501,14 +507,14 @@ async function pact(act, id, el) {
   else if (act === 'pdesc') { if (S.editDesc) pflush(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-pfield="notes"]')?.focus(); }
   else if (act === 'psel') { S.psel.has(id) ? S.psel.delete(id) : S.psel.add(id); render(); }
   else if (act === 'pmenu') pmenu(el, id);
-  else if (act === 'pselAll') { pop(); psorted(id === 'done').forEach((t) => S.psel.add(t.id)); render(); }
-  else if (act === 'presort') { pop(); await psave(psorted(id === 'done').map((t) => t.id), { sort_order: null }); }
-  else if (act === 'parchiveAll') { pop(); const ids = psorted(id === 'done').map((t) => t.id); const arch = S.ptab !== 'archived'; if (confirm(`${arch ? 'Archive' : 'Restore'} all ${ids.length} tasks in this list?`)) await parchive(ids, arch); }
+  else if (act === 'pselAll') { pop(); psorted(id).forEach((t) => S.psel.add(t.id)); render(); }
+  else if (act === 'presort') { pop(); await psave(psorted(id).map((t) => t.id), { sort_order: null }); }
+  else if (act === 'parchiveAll') { pop(); const ids = psorted(id).map((t) => t.id); const arch = S.ptab !== 'archived'; if (confirm(`${arch ? 'Archive' : 'Restore'} all ${ids.length} tasks in this list?`)) await parchive(ids, arch); }
   else if (act === 'pbulk') {
     const ids = [...S.psel];
     if (id === 'delete') await pdelete(ids);
     else if (id === 'archive' || id === 'restore') await parchive(ids, id === 'archive');
-    else { if (id !== 'clear') await psave(ids, doneFields(id === 'done')); S.psel.clear(); render(); }
+    else { if (id !== 'clear') await psave(ids, statusFields(id)); S.psel.clear(); render(); }
   }
   else if (act === 'pcalNav') { const n = +id; const m = S.pcal || new Date(); S.pcal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); }
   else if (act === 'pdelComment') { if (!confirm('Delete this comment?')) return; const r = await sb.from('personal_comments').delete().eq('id', id); if (!failed(r)) await loadPersonalComments(S.route.task); }
@@ -518,12 +524,13 @@ async function pact(act, id, el) {
   return true;
 }
 // a Personal card was dropped into a column: save its status and the order on screen
-async function pplace(id, done, ids) {
+async function pplace(id, key, ids) {
   const t = pget(id); if (!t) return;
-  if (t.done !== done) pput({ ...t, ...doneFields(done) });
+  const changed = pstatus(t) !== key;
+  if (changed) pput({ ...t, ...statusFields(key) });
   ids.forEach((x, i) => pput({ ...pget(x), sort_order: i + 1 }));
   render();
-  if (t.done !== done) { const r = await sb.from('personal_tasks').update(doneFields(done)).eq('id', id); if (failed(r)) { await loadPersonal(); render(); return; } }
+  if (changed) { const r = await sb.from('personal_tasks').update(statusFields(key)).eq('id', id); if (failed(r)) { await loadPersonal(); render(); return; } }
   for (const [i, x] of ids.entries()) { const r = await sb.from('personal_tasks').update({ sort_order: i + 1 }).eq('id', x); if (failed(r)) { await loadPersonal(); render(); return; } }
 }
 
@@ -1489,7 +1496,7 @@ function dropSlot(d, cancel) {
   const moved = !cancel && col && (body !== d.origin.body || d.card.nextElementSibling !== d.origin.next);
   const ids = moved ? [...body.querySelectorAll(':scope > .card[data-drag]')].map((n) => n.dataset.drag) : [];
   document.getElementById('content')._html = null;   // cards were moved by hand, so draw the board afresh
-  if (moved && col.dataset.pcol) pplace(d.id, col.dataset.pcol === 'done', ids);
+  if (moved && col.dataset.pcol) pplace(d.id, col.dataset.pcol, ids);
   else if (moved) placeTask(d.id, col.dataset.col, ids);
   scheduleRender();
 }
@@ -2635,7 +2642,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('submit', async (e) => {
   if (e.target.dataset.pform) {
     e.preventDefault();
-    const done = e.target.dataset.pform === 'done';
+    const done = e.target.dataset.pform;
     const input = e.target.elements.title; const title = input.value.trim(); if (!title || S.padding) return;
     S.padding = true; S.pdraft = ''; input.value = '';
     if (!await addPersonal(title, done)) { S.pdraft = title; const x = document.querySelector('form[data-pform] input'); if (x) x.value = title; }
