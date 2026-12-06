@@ -885,3 +885,8 @@ a.main-link span { margin-left: 8px; }
 .pcard .cfoot .chip.today { background: #e2b203; color: #1d2125; padding: 2px 6px; margin-left: 0; }
 .pcard .cfoot .chip.done { background: #4bce97; color: #1d2125; padding: 2px 6px; margin-left: 0; }
 .pcard .cfoot:empty { display: none; }
+/* the tick sits top-right so it never covers the priority tag */
+.pcard .pcheck { left: auto; right: 8px; top: 8px; }
+.pcard .copy-link { top: auto; bottom: 6px; right: 6px; }
+.pcard:hover .ptitle, .pcard.done .ptitle { padding-left: 0; }
+.pcard .ptitle { padding-right: 22px; }
