@@ -51,10 +51,12 @@ function flowFor(task) {
   const needsDesign = typeOf(task.type).needs_design;
   const group = brandOf(task.brand_id)?.brand_group || 'main';
   return [...S.statuses].sort((a, b) => a.position - b.position)
-    .filter((s) => (needsDesign || !s.design_only) && (!s.brand_group || s.brand_group === group));   // internal review is LTV Lab only
+    .filter((s) => (needsDesign || !s.design_only) && (!s.brand_group || s.brand_group === group)   // internal review is LTV Lab only
+      && (s.key !== CLIENT || !!brandOf(task.brand_id)?.client_review));   // client review only for brands whose client approves
 }
 // LTV Lab design emails: only the admin can take one past internal review (the database enforces this too)
 const REVIEW = 'internal_review';
+const CLIENT = 'client_review';
 // where the admin reviews: LTV Lab = Internal review; main brands = Design completed (the designer finishing it is the cue)
 const gateKey = (task) => (brandOf(task.brand_id)?.brand_group === 'ltv' ? REVIEW : typeOf(task.type).needs_design ? 'design_completed' : null);
 const isReviewable = (t) => t.status === gateKey(t);
@@ -63,11 +65,13 @@ function needsApproval(task, status) {
   const flow = flowFor(task); const gate = flow.findIndex((s) => s.key === gateKey(task));
   if (gate === -1) return false;
   const from = flow.findIndex((s) => s.key === task.status); const to = flow.findIndex((s) => s.key === status);
-  return from <= gate && to > gate;
+  const client = flow.findIndex((s) => s.key === CLIENT);   // only the admin records the client's approval
+  return (from <= gate && to > gate) || (client !== -1 && from === client && to > client);
 }
-const approvalMsg = (task) => `Move it to ${statusOf(gateKey(task)).label}. Your admin approves it from there.`;
+const approvalMsg = (task) => task.status === CLIENT ? 'Only your admin moves it on after the client approves.' : `Move it to ${statusOf(gateKey(task)).label}. Your admin approves it from there.`;
 function blockedMove(task, status) {
   if (!flowFor(task).some((s) => s.key === status)) {
+    if (status === CLIENT && typeOf(task.type).needs_design) return 'Client review is only for brands whose client approves emails.';
     return status === REVIEW && typeOf(task.type).needs_design ? 'Internal review is only for LTV Lab brands.' : `${typeOf(task.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`;
   }
   return needsApproval(task, status) ? approvalMsg(task) : '';
@@ -101,7 +105,7 @@ function fmtSend(t, short) {
 const sendLate = (t) => { const d = sendDate(t); if (!d || isDone(t)) return false; return t.send_time_set ? d < new Date() : d < dayStart(new Date()); };
 // Due date: the day the designer must finish. Always 10 days before the send date (the database sets it; it can be edited by hand).
 const DUE_GAP_DAYS = 10;
-const WORK_DONE = new Set(['design_completed', 'upload_to_klaviyo', 'complete']);
+const WORK_DONE = new Set(['design_completed', 'client_review', 'upload_to_klaviyo', 'complete']);
 const workDone = (t) => isDone(t) || WORK_DONE.has(t.status);
 function dueDate(t) { if (!t.due_at) return null; const d = new Date(t.due_at); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); }
 const dueFromSend = (t) => { const d = sendDate(t); if (!d) return null; const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate() - DUE_GAP_DAYS, 12)); return x.toISOString(); };
@@ -2050,7 +2054,7 @@ function boardView(list) {
   S.groupIds = new Map();
   const cols = [...S.statuses].sort((a, b) => a.position - b.position)
     .filter((s) => S.f.status === 'all' || S.f.status === s.key || (S.f.status === 'open' && !s.is_done) || (doneSet.has(S.f.status) && s.is_done))
-    .filter((s) => !s.brand_group || (S.route.page === 'brand' ? brandOf(S.route.id)?.brand_group === s.brand_group : list.some((t) => t.status === s.key) || S.f.bgroup === s.brand_group));
+    .filter((s) => !s.brand_group || (S.route.page === 'brand' ? brandOf(S.route.id)?.brand_group === s.brand_group && (s.key !== CLIENT || brandOf(S.route.id)?.client_review) : list.some((t) => t.status === s.key) || S.f.bgroup === s.brand_group));
   return `<div class="board">${cols.map((s) => {
     const items = list.filter((t) => t.status === s.key);
     S.groupIds.set(s.key, items.map((t) => t.id));
@@ -2146,8 +2150,8 @@ function renderDrawer() {
       </div>
 
       <div class="next-row">
-        ${next && !needsApproval(t, next) ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">${isReviewable(t) ? 'Approve → ' + esc(statusOf(next).label) : 'Move to ' + esc(statusOf(next).label) + ' →'}</button>` : ''}
-        ${isReviewable(t) ? (isAdmin() ? `<button class="btn small" data-act="needsChanges" data-id="${t.id}">Needs changes</button>` : '<span class="wait-note">Waiting for review</span>') : ''}
+        ${next && !needsApproval(t, next) ? `<button class="btn primary small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}">${t.status === CLIENT ? 'Client approved → ' + esc(statusOf(next).label) : isReviewable(t) ? 'Approve → ' + esc(statusOf(next).label) : 'Move to ' + esc(statusOf(next).label) + ' →'}</button>` : ''}
+        ${isReviewable(t) || t.status === CLIENT ? (isAdmin() ? `<button class="btn small" data-act="needsChanges" data-id="${t.id}">Needs changes</button>` : `<span class="wait-note">${t.status === CLIENT ? 'Waiting for the client' : 'Waiting for review'}</span>`) : ''}
       </div>
 
       <div class="main-links">
@@ -2351,11 +2355,13 @@ function brandModal(id) {
     ${f('website_url', 'Website', 'https://…')}${f('logo_url', 'Logo image link (square works best)', 'https://…/logo.png')}
     ${f('klaviyo_url', 'Klaviyo account', 'https://www.klaviyo.com/…')}${f('calendar_url', 'Campaign calendar', 'https://docs.google.com/…')}
     <label class="field"><span>Notes for the team</span><textarea class="input" name="notes" style="min-height:70px">${esc(b.notes || '')}</textarea></label>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="checkbox" name="client_review" ${b.client_review ? 'checked' : ''}> Client approves emails (adds a Client review step, main brands)</label>
     ${id ? `<label style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="checkbox" name="archived" ${b.archived ? 'checked' : ''}> Archived (hidden from the sidebar)</label>` : ''}`,
   async (fd) => {
     const row = { name: String(fd.get('name') || '').trim(), notes: String(fd.get('notes') || '').trim() || null };
     if (!row.name) return 'Name is required.';
     row.brand_group = fd.get('brand_group') || 'main';
+    row.client_review = row.brand_group === 'main' && fd.get('client_review') === 'on';
     for (const k of ['notion_url', 'copy_dir_url', 'figma_url', 'website_url', 'logo_url', 'klaviyo_url', 'calendar_url']) {
       const v = String(fd.get(k) || '').trim();
       if (!isUrlOrEmpty(v)) return 'Links must start with https://';
