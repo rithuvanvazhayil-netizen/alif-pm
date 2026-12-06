@@ -870,3 +870,18 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 a.main-link { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; line-height: 24px; }
 a.main-link svg { display: inline-block; vertical-align: -3px; margin-right: 8px; }
 a.main-link span { margin-left: 8px; }
+
+/* ---------- Personal board: same Trello cards as the brand boards ---------- */
+.pboard .col { flex: 0 0 300px; }
+.pcard { padding: 10px 12px; }
+.pcard .copy-link { top: 6px; right: 6px; bottom: auto; }
+.pcard .pcheck { top: 10px; left: 12px; right: auto; width: 18px; height: 18px; font-size: 11px; opacity: 0; transition: opacity .12s; background: transparent; }
+.pcard:hover .pcheck, .pcard.done .pcheck, .pcard .pcheck:focus-visible { opacity: 1; }
+.pcard .ptitle { transition: padding-left .12s; }
+.pcard:hover .ptitle, .pcard.done .ptitle { padding-left: 26px; }
+.pcard.done .ptitle { text-decoration: none; opacity: .75; }
+.pcard .tags { margin: 0; }
+.pcard .cfoot .chip.late { background: #c9372c; color: #fff; padding: 2px 6px; margin-left: 0; }
+.pcard .cfoot .chip.today { background: #e2b203; color: #1d2125; padding: 2px 6px; margin-left: 0; }
+.pcard .cfoot .chip.done { background: #4bce97; color: #1d2125; padding: 2px 6px; margin-left: 0; }
+.pcard .cfoot:empty { display: none; }
