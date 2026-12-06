@@ -1049,3 +1049,5 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .btn.primary { background: #579dff; border-color: #579dff; color: #1d2125; font-weight: 600; }
 [data-theme="light"] .btn.primary, :root:not([data-theme]) .btn.primary { background: #0c66e4; border-color: #0c66e4; color: #fff; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
+.btn.menu-btn { display: none; }
+@media (max-width: 900px) { .btn.menu-btn { display: inline-flex !important; } }
