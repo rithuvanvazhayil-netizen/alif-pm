@@ -994,3 +994,8 @@ a.main-link span { margin-left: 8px; }
 .t-side .bubble { border-radius: 8px; box-shadow: 0 1px 1px rgba(3,4,4,.35); background: color-mix(in srgb, var(--text) 8%, transparent); padding: 8px 12px; }
 .t-side .comment .by b { font-weight: 700; }
 .t-side .comment .by .when, .t-side .comment .by time { text-decoration: underline; color: #579dff; font-size: 12px; }
+/* v44: keep every block on the same left edge, no sideways scroll */
+.drawer .t-main > .fields, .drawer .t-main > .main-links, .drawer .t-main > .next-row, .drawer .t-main > .tag-row, .drawer .t-main > .fld, .drawer .t-main > .fld-cap, .drawer .t-main > .more-toggle, .drawer .t-main > .more-box, .drawer .t-main > .preview, .drawer .t-main > .doc, .drawer .t-main > textarea { margin-left: 36px; }
+.drawer .t-main > .fld-cap { margin-bottom: 6px; }
+.drawer .more-toggle { width: calc(100% - 36px); }
+.drawer .t-main { overflow-x: hidden; }
