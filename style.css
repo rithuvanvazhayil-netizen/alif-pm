@@ -1051,3 +1051,10 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 13px; }
 .btn.menu-btn { display: none; }
 @media (max-width: 900px) { .btn.menu-btn { display: inline-flex !important; } }
+/* v48: the "Edit" button for a link sits right beside it (it was floating loose in the comments panel) */
+.drawer .main-links > .main-slot { display: inline-flex; align-items: center; gap: 6px; position: relative; max-width: 100%; }
+.drawer .main-slot > a.main-link { padding: 0 12px; flex: 0 1 auto; }
+.drawer .main-slot > .link-edit { position: static; transform: none; height: 32px; padding: 0 10px; border: 1px solid var(--tline); border-radius: 8px; background: transparent; color: var(--text); font-size: 14px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+.drawer .main-slot > .link-edit:hover { background: var(--tfill); }
+.drawer .main-edit { display: flex; gap: 6px; align-items: center; flex: 1 1 100%; }
+.drawer .main-edit .input { height: 32px; flex: 1; min-width: 0; }
