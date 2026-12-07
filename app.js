@@ -78,6 +78,9 @@ function blockedMove(task, status) {
 }
 const toReview = () => [...S.tasks.values()].filter((t) => isReviewable(t) && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
+// designs the admin has to send to the client, soonest send first
+const withClient = () => [...S.tasks.values()].filter((t) => t.status === CLIENT && !t.archived && !brandOf(t.brand_id)?.archived)
+  .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
 function nextStatus(task) {
   const flow = flowFor(task);
   const i = flow.findIndex((s) => s.key === task.status);
@@ -1861,7 +1864,7 @@ function renderSide() {
     <div class="side-scroll">
     <nav>
       ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)}
-      ${nav('#/mine', isAdmin() && toReview().length ? `My tasks <i class="review-badge" title="Emails waiting for your review">${toReview().length}</i>` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
+      ${nav('#/mine', isAdmin() && toReview().length + withClient().length ? `My tasks <i class="review-badge" title="Emails to review or send to a client">${toReview().length + withClient().length}</i>` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
       ${nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)}
       ${S.mine ? nav('#/personal', 'Personal', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : ''}
     </nav>
@@ -1936,6 +1939,12 @@ function reviewPanel() {
     <span class="tabs seg">${[['', 'All'], ['main', 'Main brands'], ['ltv', 'LTV Lab']].map(([k, l]) => `<button data-rgroup="${k}" class="${g === k ? 'on' : ''}">${l} ${cnt(k)}</button>`).join('')}</span></div>
     ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span></div>`).join('')}</section>`;
 }
+function clientPanel() {
+  if (!isAdmin()) return '';
+  const list = withClient(); const n = list.length;
+  return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf(CLIENT).color)}"></span><b>${n ? `${n} email${n > 1 ? 's' : ''} for client review` : 'Nothing waiting on a client'}</b><span>Send to the client, then mark approved</span></div>
+    ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>${safeUrl(t.figma_url) ? `<a class="btn small" href="${esc(safeUrl(t.figma_url))}" target="_blank" rel="noopener">Figma ↗</a>` : ''}<button class="btn small" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button></div>`).join('')}</section>`;
+}
 function pickTile(key) {
   if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
   else S.f.when = S.f.when === key ? '' : key;
@@ -1991,7 +2000,7 @@ function renderMain() {
   paint(top, `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
     <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${withHero ? '' : filterBar(r.page !== 'brand')}`);
   // on the two home pages the greeting and filters scroll with the list
-  const head = withHero ? hero(r.page) + (r.page === 'mine' ? reviewPanel() : '') + filterBar(true) : '';
+  const head = withHero ? hero(r.page) + (r.page === 'mine' ? reviewPanel() + clientPanel() : '') + filterBar(true) : '';
   if (S.f.status === 'archived' && !S.archivedLoaded) { paint(content, head + '<div class="empty">Loading archived tasks…</div>'); loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
   const list = visibleTasks();
   const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && S.f.status !== 'archived' && r.page !== 'today';
@@ -2547,7 +2556,7 @@ document.addEventListener('click', async (e) => {
   const sec = e.target.closest('[data-sec]');
   if (sec) { const set = new Set(JSON.parse(localStorage.getItem('pm.sec') || '[]')); const k = sec.dataset.sec; set.has(k) ? set.delete(k) : set.add(k); localStorage.setItem('pm.sec', JSON.stringify([...set])); render(); return; }
   const row = e.target.closest('[data-open]');
-  if (row) openTask(row.dataset.open);
+  if (row && !e.target.closest('a:not([data-open])')) openTask(row.dataset.open);
   const tg = e.target.closest('[data-toggle]'); if (tg) { toggleGroup(tg.dataset.toggle); return; }
   const ft = e.target.closest('[data-f-tab]');
   if (ft) { const v = ft.dataset.fTab; S.f.status = v === 'done' ? ([...doneKeys()][0] || 'all') : v; S.sel.clear(); S.qadd = null; render(); return; }

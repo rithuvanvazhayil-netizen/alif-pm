@@ -1067,3 +1067,5 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .title-top { width: calc(100% + 16px); margin-left: -8px; padding: 4px 8px; border: 2px solid transparent; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 22px; font-weight: 600; line-height: 1.3; resize: none; overflow: hidden; field-sizing: content; cursor: text; }
 .title-top:hover { background: var(--tfill); }
 .title-top:focus { outline: 0; border-color: var(--tring); background: var(--bg); }
+.review-row .btn { flex: none; }
+@media (max-width: 900px) { .review-row { flex-wrap: wrap; } .review-row .rt { flex-basis: 100%; order: -1; } }
