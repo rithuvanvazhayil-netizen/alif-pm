@@ -882,12 +882,8 @@ function sentence(s) {
   return s.toLowerCase().replace(/(^\s*[a-z])|([.!?]\s+[a-z])/g, (m) => m.toUpperCase()).replace(/\bi\b/g, 'I');
 }
 const titleCache = new Map();
-function cleanTitle(t) {
-  const key = (brandOf(t.brand_id)?.name || '') + '\n' + (t.title || '');
-  let out = titleCache.get(key);
-  if (out === undefined) { out = tidyTitle(t); titleCache.set(key, out); }
-  return out;
-}
+// The task name is the campaign's name everywhere (Google Docs, Figma, Alif PM), so it is always shown exactly as written.
+function cleanTitle(t) { return t.title; }
 function tidyTitle(t) {
   let s = t.title || '';
   const b = brandOf(t.brand_id)?.name || '';
@@ -2125,7 +2121,6 @@ function renderDrawer() {
   const team = S.profiles.filter((p) => p.active || t.assignees.includes(p.id));
   const qlink = (u, label, icon) => { const s = safeUrl(u); return s ? `<a class="qlink" href="${esc(s)}" target="_blank" rel="noopener">${icon || ''}${label}<span style="color:var(--faint)">↗</span></a>` : ''; };
   const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
-  const short = cleanTitle(t);
   const copyUrl = copyLinkOf(t); const figmaUrl = figmaLinkOf(t);
   paint(el, `<div class="drawer-bg" data-act="closeTask"></div>
   <div class="drawer" role="dialog" aria-label="Task">
@@ -2140,7 +2135,7 @@ function renderDrawer() {
     <div class="drawer-cols">
     <div class="drawer-body t-main">
       ${t.archived ? `<div class="banner" style="margin:0 0 14px">This task is archived. ${isAdmin() ? 'Restore it to bring it back to the lists.' : 'Ask your admin if it should come back.'}</div>` : ''}
-      <h1 class="title-show">${esc(short)}</h1>
+      <div class="name-row"><textarea class="title-top" rows="1" data-field="title" data-keep="title" maxlength="500" aria-label="Task name" title="Click to edit the name" spellcheck="false">${esc(t.title)}</textarea><button class="btn small copy-name" data-act="copyName" data-id="${t.id}" title="Copy the name">Copy name</button></div>
       <div class="fld-cap">Labels</div>
       <div class="tag-row">
         <select class="tag-pick ${TYPE_TAG[t.type]?.[1] || ''}" data-field="type" title="Type">${S.types.map((x) => opt(x.key, x.label, t.type)).join('')}</select>
@@ -2178,7 +2173,6 @@ function renderDrawer() {
         <div class="props">
           <div class="k">Priority</div><div class="v"><select data-field="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
           <div class="k">Brand</div><div class="v"><select data-field="brand_id">${S.brands.filter((x) => !x.archived || x.id === t.brand_id).map((x) => opt(x.id, x.name, t.brand_id)).join('')}</select></div>
-          <div class="k">Task name</div><div class="v"><textarea class="title-input" rows="1" data-field="title" data-keep="title">${esc(t.title)}</textarea></div>
         </div>
         <div class="quick-links">${qlink(b?.figma_url, 'Brand Figma')}${qlink(b?.notion_url, 'Notion brain', ICON.notion)}${qlink(b?.copy_dir_url, 'Copy directory', ICON.lines)}${qlink(b?.klaviyo_url, 'Klaviyo')}</div>
       </div>
@@ -2187,7 +2181,7 @@ function renderDrawer() {
     </div>
   </div>`);
   for (const [f, v] of Object.entries(keepVals)) { const x = el.querySelector(`[data-field="${f}"]`); if (x) x.value = v; }
-  autoGrow(el.querySelector('.title-input'));
+  autoGrow(el.querySelector('.title-top'));
   renderDrawerExtras();
   setSaved();
 }
@@ -2516,6 +2510,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
       else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
       else if (act === 'needsChanges') { await setStatus(id, 'design_needed'); document.querySelector('#extras textarea')?.focus(); toast('Back to Design needed. Write what to change in the comments.'); }
+      else if (act === 'copyName') { await navigator.clipboard.writeText((document.querySelector('.title-top')?.value || getTask(id)?.title || '').trim()); toast('Name copied.'); }
       else if (act === 'docMore') { S.docOpen = !S.docOpen; render(); }
       else if (act === 'moreDetails') { S.moreOpen = !S.moreOpen; render(); }
       else if (act === 'toggleDesc') { if (S.editDesc) flushPending(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-field="description"]')?.focus(); }
@@ -2633,6 +2628,7 @@ document.addEventListener('focusout', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
+  if (e.key === 'Enter' && e.target.classList?.contains('title-top')) { e.preventDefault(); e.target.blur(); return; }
   if (e.key === 'Escape') {
     if (e.target.closest?.('form[data-pform]')) { S.padd = null; S.pdraft = ''; render(); return; }
     if (e.target.closest?.('.main-edit')) { S.editLink = null; S.linkDraft = undefined; render(); return; }
