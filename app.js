@@ -63,22 +63,21 @@ const isReviewable = (t) => t.status === gateKey(t);
 function needsApproval(task, status) {
   if (isAdmin()) return false;
   const flow = flowFor(task); const gate = flow.findIndex((s) => s.key === gateKey(task));
-  if (gate === -1) return false;
   const from = flow.findIndex((s) => s.key === task.status); const to = flow.findIndex((s) => s.key === status);
-  const client = flow.findIndex((s) => s.key === CLIENT);   // only the admin records the client's approval
-  return (from <= gate && to > gate) || (client !== -1 && from === client && to > client);
+  const client = flow.findIndex((s) => s.key === CLIENT);   // only the admin records the client's approval, for every type
+  return (gate !== -1 && from <= gate && to > gate) || (client !== -1 && from === client && to > client);
 }
 const approvalMsg = (task) => task.status === CLIENT ? 'Only your admin moves it on after the client approves.' : `Move it to ${statusOf(gateKey(task)).label}. Your admin approves it from there.`;
 function blockedMove(task, status) {
   if (!flowFor(task).some((s) => s.key === status)) {
-    if (status === CLIENT && typeOf(task.type).needs_design) return 'Client review is only for brands whose client approves emails.';
+    if (status === CLIENT) return 'Client review is only for brands whose client approves emails.';
     return status === REVIEW && typeOf(task.type).needs_design ? 'Internal review is only for LTV Lab brands.' : `${typeOf(task.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`;
   }
   return needsApproval(task, status) ? approvalMsg(task) : '';
 }
 const toReview = () => [...S.tasks.values()].filter((t) => isReviewable(t) && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
-// designs the admin has to send to the client, soonest send first
+// emails and SMS the admin has to send to the client, soonest send first
 const withClient = () => [...S.tasks.values()].filter((t) => t.status === CLIENT && !t.archived && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
 function nextStatus(task) {
@@ -186,6 +185,8 @@ async function loadAll() {
   ]);
   for (const r of [st, ty, pr, br]) if (r.error) throw r.error;
   S.statuses = st.data; S.types = ty.data; S.profiles = pr.data; S.brands = br.data;
+  // the client approves plain text and SMS too, so Client review is not a design-only step
+  S.statuses = S.statuses.map((x) => (x.key === CLIENT ? { ...x, design_only: false } : x));
   await loadPersonal();
   const done = [...doneKeys()];
   const [open, recent] = await Promise.all([
@@ -1939,11 +1940,17 @@ function reviewPanel() {
     <span class="tabs seg">${[['', 'All'], ['main', 'Main brands'], ['ltv', 'LTV Lab']].map(([k, l]) => `<button data-rgroup="${k}" class="${g === k ? 'on' : ''}">${l} ${cnt(k)}</button>`).join('')}</span></div>
     ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span></div>`).join('')}</section>`;
 }
+// what to send the client: the design for design emails, the copy doc for plain text and SMS
+function clientLink(t) {
+  const design = typeOf(t.type).needs_design;
+  const url = safeUrl(design ? t.figma_url : t.copy_doc_url);
+  return url ? `<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener">${design ? 'Figma' : 'Copy doc'} ↗</a>` : '';
+}
 function clientPanel() {
   if (!isAdmin()) return '';
   const list = withClient(); const n = list.length;
   return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf(CLIENT).color)}"></span><b>${n ? `${n} email${n > 1 ? 's' : ''} for client review` : 'Nothing waiting on a client'}</b><span>Send to the client, then mark approved</span></div>
-    ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>${safeUrl(t.figma_url) ? `<a class="btn small" href="${esc(safeUrl(t.figma_url))}" target="_blank" rel="noopener">Figma ↗</a>` : ''}<button class="btn small" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button></div>`).join('')}</section>`;
+    ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>${clientLink(t)}<button class="btn small" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button></div>`).join('')}</section>`;
 }
 function pickTile(key) {
   if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
@@ -2518,7 +2525,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'newPerson') personModal(null);
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
       else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
-      else if (act === 'needsChanges') { await setStatus(id, 'design_needed'); document.querySelector('#extras textarea')?.focus(); toast('Back to Design needed. Write what to change in the comments.'); }
+      else if (act === 'needsChanges') { const back = typeOf(S.tasks.get(id)?.type).needs_design ? 'design_needed' : 'copy_needed'; await setStatus(id, back); document.querySelector('#extras textarea')?.focus(); toast(`Back to ${statusOf(back).label}. Write what to change in the comments.`); }
       else if (act === 'copyName') { await navigator.clipboard.writeText((document.querySelector('.title-top')?.value || getTask(id)?.title || '').trim()); toast('Name copied.'); }
       else if (act === 'docMore') { S.docOpen = !S.docOpen; render(); }
       else if (act === 'moreDetails') { S.moreOpen = !S.moreOpen; render(); }
