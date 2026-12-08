@@ -1082,3 +1082,4 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
   .row:not(.prow)::before { content: ''; order: 2; width: 36px; flex: none; }
   .row:not(.prow) > .meta { margin-left: auto; }
 }
+@media (max-width: 760px) { .row .meta { flex-wrap: wrap; row-gap: 2px; min-width: 0; } }
