@@ -1069,3 +1069,16 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .title-top:focus { outline: 0; border-color: var(--tring); background: var(--bg); }
 .review-row .btn { flex: none; }
 @media (max-width: 900px) { .review-row { flex-wrap: wrap; } .review-row .rt { flex-basis: 100%; order: -1; } }
+
+/* v51: full task names. Rows grow with the name instead of a fixed height; the details sit on a second line. */
+.row { height: auto; min-height: 46px; padding-top: 9px; padding-bottom: 9px; }
+.row .title { display: block; -webkit-line-clamp: unset; }
+@media (min-width: 761px) {
+  .row:not(.prow) { flex-wrap: wrap; column-gap: 10px; row-gap: 6px; }
+  .row:not(.prow) > * { order: 3; }
+  .row:not(.prow) > .pick, .row:not(.prow) > .dot, .row:not(.prow) > .copy-link { order: 0; }
+  .row:not(.prow) > .title { order: 0; flex: 1 1 0; }
+  .row:not(.prow)::after { content: ''; order: 1; flex-basis: 100%; height: 0; margin-top: -6px; }
+  .row:not(.prow)::before { content: ''; order: 2; width: 36px; flex: none; }
+  .row:not(.prow) > .meta { margin-left: auto; }
+}
