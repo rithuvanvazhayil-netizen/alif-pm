@@ -20,7 +20,7 @@ const S = {
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   reviewGroup: localStorage.getItem('pm.reviewGroup') ?? '',
   schedBrand: localStorage.getItem('pm.schedBrand') ?? '',
-  perf: null, perfBrand: null, perfPeriod: 'd30', perfBusy: '', perfSettings: false, perfSort: { camps: { key: 'send_time', dir: -1 }, flows: { key: 'revenue', dir: -1 } },
+  perf: null, perfBrand: null, perfRange: { key: '30' }, perfSearch: '', perfOpen: new Set(), perfBusy: '', perfSettings: false, perfSort: { camps: { key: 'send_time', dir: -1 } },
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
   mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
@@ -1176,108 +1176,222 @@ const NAV_IC = {
 const toolIcon = (t) => /review desk/i.test(t.name) ? NAV_IC.desk : /design check/i.test(t.name) ? NAV_IC.check : /extract|image/i.test(t.name) ? NAV_IC.images : /font/i.test(t.name) ? NAV_IC.font : NAV_IC.tool;
 const ICON_GRID = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>';
 
-// ---- performance (admin only; numbers come from the database, never straight from Klaviyo)
+// ---- performance (admin only; numbers come from the database, never straight from Klaviyo; no AI calls)
 async function perfLoad() {
-  const [kc, rf, pc, pf, st, fl] = await Promise.all([sb.rpc('perf_connected'), sb.from('perf_refresh').select('*'), sb.from('perf_campaigns').select('*'),
-    sb.from('perf_flows').select('*'), sb.from('perf_settings').select('*').eq('id', 1).maybeSingle(), sb.rpc('perf_flags')]);
-  S.perf = { connected: new Set(kc.data || []), refresh: new Map((rf.data || []).map((x) => [x.brand_id, x])), camps: pc.data || [], flows: pf.data || [], st: st.data || {}, flags: fl.data || [] };
+  const [kc, rf, st, fl] = await Promise.all([sb.rpc('perf_connected'), sb.from('perf_refresh').select('*'), sb.from('perf_settings').select('*').eq('id', 1).maybeSingle(), sb.rpc('perf_flags')]);
+  S.perf = { connected: new Set(kc.data || []), refresh: new Map((rf.data || []).map((x) => [x.brand_id, x])), st: st.data || {}, flags: fl.data || [], data: S.perf?.data || {} };
+  if (!S.perfBrand || S.perfBrand === 'all') S.perfBrand = [...S.perf.connected][0] || null;
+  if (S.perfBrand && S.perf.connected.has(S.perfBrand)) await perfBrandLoad(S.perfBrand, true);
   if (S.route.page === 'performance') render(); else repaint?.();
 }
-const pPct = (v, d = 2) => (v == null ? '–' : (Number(v) * 100).toFixed(d) + '%');
+async function perfBrandLoad(id, force) {
+  if (S.perf.data[id] && !force) return;
+  const q = (t) => sb.from(t).select('*').eq('brand_id', id).limit(5000);
+  const [c, f, m, d] = await Promise.all([q('perf_campaigns'), q('perf_flows'), q('perf_flow_msgs'), q('perf_daily')]);
+  S.perf.data[id] = { camps: c.data || [], flows: f.data || [], msgs: m.data || [], daily: (d.data || []).sort((a, b) => (a.day > b.day ? 1 : -1)) };
+}
 const pNum = (v) => (v == null ? '–' : Math.round(Number(v)).toLocaleString());
+const pPct = (v, d = 2) => (v == null ? '–' : (Number(v) * 100).toFixed(d) + '%');
 const pSum = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
 const pWavg = (rows, k) => { const n = pSum(rows, 'recipients'); return n ? rows.reduce((a, r) => a + (Number(r[k]) || 0) * (Number(r.recipients) || 0), 0) / n : null; };
-function perfBrand(b) {
-  const P = S.perf; const c30 = P.camps.filter((x) => x.brand_id === b.id && x.period === 'd30'); const f30 = P.flows.filter((x) => x.brand_id === b.id && x.period === 'd30');
-  const cp = P.camps.filter((x) => x.brand_id === b.id && x.period === 'prev30'); const fp = P.flows.filter((x) => x.brand_id === b.id && x.period === 'prev30');
-  const rev = pSum(c30, 'revenue') + pSum(f30, 'revenue'); const prev = pSum(cp, 'revenue') + pSum(fp, 'revenue');
-  const flags = P.flags.filter((f) => f.brand_id === b.id); const rf = P.refresh.get(b.id); const st = P.st;
-  const change = prev > 0 ? (rev - prev) / prev : null;
-  let dot = 'grey';
-  if (P.connected.has(b.id) && rf?.refreshed_at) dot = flags.length ? 'red' : (change != null && change < -(st.revenue_drop || 0.2) / 2) || (pWavg(c30, 'click_rate') ?? 1) < (st.click_min || 0.01) * 1.5 || rf.error ? 'orange' : 'green';
-  return { c30, f30, rev, prev, change, click: pWavg(c30, 'click_rate'), unsub: pWavg(c30, 'unsub_rate'), flags, rf, dot };
+const uymd = (d) => d.toISOString().slice(0, 10);
+const addD = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return uymd(d); };
+const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
+function perfRange() {
+  const r = S.perfRange; const today = uymd(new Date()); let start; let end = today;
+  if (r.key === '7' || r.key === '30' || r.key === '90') start = addD(today, -(Number(r.key) - 1));
+  else if (r.key === 'month') start = today.slice(0, 8) + '01';
+  else { start = r.start || addD(today, -29); end = r.end || today; if (start > end) [start, end] = [end, start]; }
+  const len = daysBetween(start, end) + 1;
+  return { start, end, len, pStart: addD(start, -len), pEnd: addD(start, -1), preset: ['7', '30', '90'].includes(r.key) ? r.key : null };
 }
-function perfTable(rows, kind) {
-  const k = S.perfSort[kind]; const st = S.perf.st; const dir = k.dir;
+const PINFO = { store: 'Every order placed in the store, not only from email.', email: 'Money made from emails: campaigns plus flows.', camp: 'Money made from one-off emails you send on a date.', flow: 'Money made from automatic emails (welcome, cart, and so on).',
+  orders: 'Orders that came from an email.', click: 'Out of everyone who got the email, how many clicked.', conv: 'Out of everyone who got the email, how many bought.', unsub: 'People who clicked unsubscribe. Lower is better.' };
+const info = (k) => `<span class="pinfo" title="${esc(PINFO[k])}">ⓘ</span>`;
+function spark(vals, up = true) {
+  if (!vals || vals.length < 2) return '';
+  const w = 90; const h = 26; const max = Math.max(...vals); const min = Math.min(...vals); const span = max - min || 1;
+  const pts = vals.map((v, i) => `${(i / (vals.length - 1) * w).toFixed(1)},${(h - 3 - ((v - min) / span) * (h - 6)).toFixed(1)}`).join(' ');
+  return `<svg class="pspark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${up ? '#1f9d5b' : '#d23b30'}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+}
+const pDelta = (cur, prev, lowerIsBetter = false) => {
+  if (cur == null || prev == null || !(prev > 0)) return '<span class="pdelta flat">no earlier number</span>';
+  const ch = (cur - prev) / prev; if (Math.abs(ch) < 0.005) return '<span class="pdelta flat">– about the same</span>';
+  const good = lowerIsBetter ? ch < 0 : ch > 0;
+  return `<span class="pdelta ${good ? 'up' : 'down'}">${ch > 0 ? '▲' : '▼'} ${Math.abs(ch * 100).toFixed(0)}%</span>`;
+};
+function perfModel(id) {
+  const P = S.perf; const D = P.data[id]; if (!D) return null; const R = perfRange(); const rf = P.refresh.get(id) || {}; const st = P.st;
+  const cur = D.daily.filter((x) => x.day >= R.start && x.day <= R.end); const prv = D.daily.filter((x) => x.day >= R.pStart && x.day <= R.pEnd);
+  const campsIn = (a, b) => D.camps.filter((c) => c.send_time && uymd(new Date(c.send_time)) >= a && uymd(new Date(c.send_time)) <= b && c.recipients > 0);
+  const camps = campsIn(R.start, R.end); const pcamps = campsIn(R.pStart, R.pEnd);
+  const sum = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  const fPeriod = R.preset ? ['d' + R.preset, 'p' + R.preset] : (rf.cx_start === R.start && rf.cx_end === R.end ? ['cx', 'cxp'] : null);
+  const flows = fPeriod ? D.flows.filter((f) => f.period === fPeriod[0]) : []; const pflows = fPeriod ? D.flows.filter((f) => f.period === fPeriod[1]) : [];
+  const m = { R, rf, D, cur, prv, camps, pcamps, flows, pflows, fPeriod, needFlows: !fPeriod,
+    store: sum(cur, 'store_rev'), pStore: sum(prv, 'store_rev'), email: sum(cur, 'email_rev'), pEmail: sum(prv, 'email_rev'), flowRev: sum(cur, 'flow_rev'), pFlowRev: sum(prv, 'flow_rev'),
+    orders: sum(cur, 'email_orders'), pOrders: sum(prv, 'email_orders') };
+  m.campRev = Math.max(0, m.email - m.flowRev); m.pCampRev = Math.max(0, m.pEmail - m.pFlowRev);
+  m.click = pWavg(camps, 'click_rate'); m.pClick = pWavg(pcamps, 'click_rate'); m.conv = pWavg(camps, 'conversion_rate'); m.pConv = pWavg(pcamps, 'conversion_rate');
+  m.unsub = pWavg(camps, 'unsub_rate'); m.pUnsub = pWavg(pcamps, 'unsub_rate'); m.avgRpr = camps.length ? sum(camps, 'revenue') / (sum(camps, 'recipients') || 1) : null;
+  m.avg = Object.fromEntries(['open_rate', 'click_rate', 'conversion_rate', 'unsub_rate', 'spam_rate', 'bounce_rate'].map((k) => [k, pWavg(camps, k)]));
+  m.cur = cur; m.st = st;
+  return m;
+}
+function perfInsights(m, name, money) {
+  const out = []; const ch = (a, b) => (b > 0 ? (a - b) / b : null);
+  const e = ch(m.email, m.pEmail);
+  if (e != null && Math.abs(e) >= 0.03) out.push(`Email revenue is ${e > 0 ? 'up' : 'down'} ${Math.abs(e * 100).toFixed(0)}% compared with the period before (${money(m.email)} vs ${money(m.pEmail)}).`);
+  else if (m.email > 0) out.push(`Email made ${money(m.email)} in this period, about the same as before.`);
+  const best = [...m.camps].sort((a, b) => b.revenue - a.revenue)[0];
+  if (best && best.revenue > 0) out.push(`Your best campaign was "${best.name}" (${new Date(best.send_time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}), ${money(best.revenue)}.`);
+  for (const f of m.flows) { const p = m.pflows.find((x) => x.flow_id === f.flow_id); if (/live/i.test(f.status || '') && !(f.revenue > 0) && p && p.revenue > 0) { out.push(`"${f.name}" made ${money(0)} this period, it made ${money(p.revenue)} before. Check it.`); break; } }
+  const bad = m.camps.find((c) => c.unsub_rate > m.st.unsub_max);
+  if (bad) out.push(`Unsubscribes are high on "${bad.name}" (${pPct(bad.unsub_rate)}).`);
+  if (m.store > 0 && m.email > 0) out.push(`Email is ${(m.email / m.store * 100).toFixed(0)}% of all store revenue.`);
+  const lowc = m.camps.filter((c) => c.click_rate < m.st.click_min).length; if (lowc) out.push(`${lowc} campaign${lowc > 1 ? 's' : ''} had fewer than ${pPct(m.st.click_min, 0)} of people click.`);
+  if (m.needFlows && m.R.preset == null) out.push('Flow numbers for this custom range need to be loaded (button in the Flows section).');
+  return out.slice(0, 6);
+}
+function lineChart(cur, money) {
+  if (cur.length < 2) return '<div class="muted-note">Not enough days yet.</div>';
+  const W = 760; const H = 220; const pl = 8; const pb = 22; const max = Math.max(1, ...cur.map((d) => Math.max(d.store_rev, d.email_rev)));
+  const x = (i) => pl + (i / (cur.length - 1)) * (W - pl * 2); const y = (v) => H - pb - (v / max) * (H - pb - 14);
+  const line = (k, c) => `<polyline points="${cur.map((d, i) => `${x(i).toFixed(1)},${y(d[k]).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/>`;
+  const lab = [0, Math.floor(cur.length / 2), cur.length - 1].map((i) => `<text x="${x(i)}" y="${H - 5}" font-size="11" fill="#8a8f98" text-anchor="${i === 0 ? 'start' : i === cur.length - 1 ? 'end' : 'middle'}">${esc(new Date(cur[i].day + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }))}</text>`).join('');
+  return `<svg class="pchart" viewBox="0 0 ${W} ${H}"><line x1="${pl}" x2="${W - pl}" y1="${H - pb}" y2="${H - pb}" stroke="#e3e0d8"/><text x="${pl}" y="11" font-size="11" fill="#8a8f98">${esc(money(max))}</text>${line('store_rev', '#9aa3b2')}${line('email_rev', '#4f46e5')}${lab}</svg>
+    <div class="plegend"><span><i style="background:#9aa3b2"></i>All store orders</span><span><i style="background:#4f46e5"></i>Money from emails</span></div>`;
+}
+function barChart(cur, money) {
+  const weeks = []; for (let i = 0; i < cur.length; i += 7) { const w = cur.slice(i, i + 7); const fl = pSum(w, 'flow_rev'); weeks.push({ d: w[0].day, flow: fl, camp: Math.max(0, pSum(w, 'email_rev') - fl) }); }
+  if (!weeks.length) return '<div class="muted-note">Not enough days yet.</div>';
+  const W = 760; const H = 220; const pb = 22; const max = Math.max(1, ...weeks.map((w) => w.flow + w.camp)); const bw = Math.min(46, (W / weeks.length) * 0.6);
+  const bars = weeks.map((w, i) => { const cx = (i + 0.5) * (W / weeks.length); const hc = (w.camp / max) * (H - pb - 14); const hf = (w.flow / max) * (H - pb - 14);
+    return `<rect x="${cx - bw / 2}" y="${H - pb - hc}" width="${bw}" height="${hc}" rx="3" fill="#4f46e5"/><rect x="${cx - bw / 2}" y="${H - pb - hc - hf - 2}" width="${bw}" height="${hf}" rx="3" fill="#8fb8f5"/>
+      <text x="${cx}" y="${H - 5}" font-size="11" fill="#8a8f98" text-anchor="middle">${esc(new Date(w.d + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }))}</text>`; }).join('');
+  return `<svg class="pchart" viewBox="0 0 ${W} ${H}"><text x="8" y="11" font-size="11" fill="#8a8f98">${esc(money(max))}</text>${bars}</svg><div class="plegend"><span><i style="background:#4f46e5"></i>Campaigns</span><span><i style="background:#8fb8f5"></i>Flows</span><span class="psub">per week</span></div>`;
+}
+const CHECK = { click: 'Check the subject line, the first screen of the email and the button.', unsub: 'Check if the offer or the email count was too pushy for this list.', spam: 'Check who it was sent to and how often. Spam complaints hurt delivery.', bounce: 'Check the list for old or fake emails and clean it.', revenue: 'Look at which campaigns and flows made less than before.', flowzero: 'Open the flow in Klaviyo and check it is still live and its filters still match people.', nosend: 'Schedule the next campaign.' };
+function perfCampTable(m, money) {
+  const k = S.perfSort.camps; const st = m.st; const q = (S.perfSearch || '').toLowerCase();
+  const withRpr = m.camps.filter((c) => c.recipients > 0); const ranked = [...withRpr].sort((a, b) => b.rpr - a.rpr);
+  const bestIds = new Set(withRpr.length >= 4 ? ranked.slice(0, 2).map((c) => c.campaign_id) : []); const worstIds = new Set(withRpr.length >= 4 ? ranked.slice(-2).map((c) => c.campaign_id) : []);
+  const rows = m.camps.filter((c) => !q || String(c.name).toLowerCase().includes(q));
   const get = (r) => (k.key === 'name' ? String(r.name || '').toLowerCase() : k.key === 'send_time' ? r.send_time || '' : Number(r[k.key]) || 0);
-  const sorted = [...rows].sort((a, b) => (get(a) > get(b) ? 1 : get(a) < get(b) ? -1 : 0) * dir);
-  const th = (key, label, cls = '') => `<th class="${cls}"><button data-pf="sort" data-kind="${kind}" data-k="${key}">${label}${k.key === key ? (dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
-  const bad = (cond) => (cond ? 'class="pbad"' : '');
-  return `<div class="ptable-wrap"><table class="ptable"><thead><tr>${kind === 'camps' ? th('send_time', 'Sent') : th('status', 'Status')}${th('name', kind === 'camps' ? 'Campaign' : 'Flow')}${th('recipients', 'Recipients', 'n')}${th('open_rate', 'Open*', 'n')}${th('click_rate', 'Click', 'n')}${th('conversion_rate', 'Conv.', 'n')}${th('revenue', 'Revenue', 'n')}${th('rpr', 'Per recipient', 'n')}${th('unsub_rate', 'Unsub', 'n')}${th('spam_rate', 'Spam', 'n')}${th('bounce_rate', 'Bounce', 'n')}</tr></thead><tbody>
-    ${sorted.map((r) => `<tr><td>${kind === 'camps' ? esc(r.send_time ? new Date(r.send_time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '–') : esc(r.status || '–')}</td><td class="pname">${esc(r.name)}</td>
-      <td class="n">${pNum(r.recipients)}</td><td class="n">${pPct(r.open_rate, 1)}</td><td class="n" ${bad(kind === 'camps' && r.recipients > 0 && r.click_rate < st.click_min)}>${pPct(r.click_rate)}</td><td class="n">${pPct(r.conversion_rate)}</td>
-      <td class="n"><b>${pNum(r.revenue)}</b></td><td class="n">${Number(r.rpr || 0).toFixed(2)}</td><td class="n" ${bad(kind === 'camps' && r.unsub_rate > st.unsub_max)}>${pPct(r.unsub_rate)}</td><td class="n" ${bad(kind === 'camps' && r.spam_rate > st.spam_max)}>${pPct(r.spam_rate, 3)}</td><td class="n" ${bad(kind === 'camps' && r.bounce_rate > st.bounce_max)}>${pPct(r.bounce_rate)}</td></tr>`).join('') || '<tr><td colspan="11" class="muted-note">No data yet.</td></tr>'}</tbody></table></div>`;
+  rows.sort((a, b) => (get(a) > get(b) ? 1 : get(a) < get(b) ? -1 : 0) * k.dir);
+  const th = (key, label, cls = '') => `<th class="${cls}"><button data-pf="sort" data-kind="camps" data-k="${key}">${label}${k.key === key ? (k.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
+  const cell = (r, key, fmt, lowerBetter = false) => { const a = m.avg[key]; let cls = ''; if (a != null && a > 0) { const rel = (r[key] - a) / a; if (Math.abs(rel) > 0.1) cls = (lowerBetter ? rel < 0 : rel > 0) ? 'pgood' : 'pbad'; } return `<td class="n ${cls}">${fmt(r[key])}</td>`; };
+  const breach = (r) => r.click_rate < st.click_min || r.unsub_rate > st.unsub_max || r.spam_rate > st.spam_max || r.bounce_rate > st.bounce_max;
+  return `<div class="phead2"><input class="input psearch" data-pf-search placeholder="Search campaigns…" value="${esc(S.perfSearch || '')}"><span class="psub">${m.camps.length} sent in this period. Green is better than this brand's average, red is worse.</span></div>
+  <div class="ptable-wrap"><table class="ptable"><thead><tr>${th('send_time', 'Sent')}${th('name', 'Campaign')}${th('recipients', 'People', 'n')}${th('open_rate', 'Opened*', 'n')}${th('click_rate', 'Clicked', 'n')}${th('conversion_rate', 'Bought', 'n')}${th('orders', 'Orders', 'n')}${th('revenue', 'Revenue', 'n')}${th('rpr', 'Per person', 'n')}${th('unsub_rate', 'Unsubscribed', 'n')}${th('spam_rate', 'Spam', 'n')}${th('bounce_rate', 'Bounced', 'n')}</tr></thead><tbody>
+  ${rows.map((r) => `<tr><td>${esc(r.send_time ? new Date(r.send_time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '–')}</td><td class="pname"><a href="https://www.klaviyo.com/campaign/${esc(r.campaign_id)}/reports/overview" target="_blank" rel="noopener" title="Open in Klaviyo">${esc(r.name)} ↗</a>
+    ${bestIds.has(r.campaign_id) ? '<span class="ptag best">Best</span>' : ''}${worstIds.has(r.campaign_id) ? '<span class="ptag worst">Worst</span>' : ''}${breach(r) ? '<span class="pflagicon" title="Breaks a red flag rule">⚑</span>' : ''}</td>
+    <td class="n">${pNum(r.recipients)}</td><td class="n muted">${pPct(r.open_rate, 1)}</td>${cell(r, 'click_rate', pPct)}${cell(r, 'conversion_rate', pPct)}<td class="n">${pNum(r.orders)}</td><td class="n"><b>${money(r.revenue)}</b></td><td class="n">${Number(r.rpr || 0).toFixed(2)}</td>${cell(r, 'unsub_rate', pPct, true)}${cell(r, 'spam_rate', (v) => pPct(v, 3), true)}${cell(r, 'bounce_rate', pPct, true)}</tr>`).join('') || '<tr><td colspan="12" class="muted-note">No campaigns in this period.</td></tr>'}</tbody></table></div>`;
+}
+function perfFlowTable(m, money) {
+  if (m.needFlows) return `<div class="muted-note">Flow numbers for this range are not loaded yet. <button class="btn small primary" data-pf="loadFlows" ${S.perfBusy ? 'disabled' : ''}>Load flows for this range</button> It takes about a minute.</div>`;
+  const rank = (f) => (/live/i.test(f.status || '') ? 0 : /manual/i.test(f.status || '') ? 1 : 2);
+  const rows = [...m.flows].sort((a, b) => rank(a) - rank(b) || b.revenue - a.revenue);
+  const label = (s) => (/live/i.test(s || '') ? 'Live' : /manual/i.test(s || '') ? 'Manual' : /draft/i.test(s || '') ? 'Draft' : s || '–');
+  const prevOf = (f) => m.pflows.find((x) => x.flow_id === f.flow_id);
+  const msgs = (f) => (S.perf.data[S.perfBrand]?.msgs || []).filter((x) => x.flow_id === f.flow_id && x.period === m.fPeriod[0]);
+  const line = (r, cls = '') => `<td class="n">${pNum(r.recipients)}</td><td class="n muted">${pPct(r.open_rate, 1)}</td><td class="n">${pPct(r.click_rate)}</td><td class="n">${pPct(r.conversion_rate)}</td><td class="n">${pNum(r.orders)}</td><td class="n ${cls}"><b>${money(r.revenue)}</b></td><td class="n">${Number(r.rpr || 0).toFixed(2)}</td><td class="n">${pPct(r.unsub_rate)}</td><td class="n">${pPct(r.spam_rate, 3)}</td>`;
+  return `<div class="ptable-wrap"><table class="ptable"><thead><tr><th>Status</th><th>Flow</th><th>Starts when</th><th class="n">People</th><th class="n">Opened*</th><th class="n">Clicked</th><th class="n">Bought</th><th class="n">Orders</th><th class="n">Revenue</th><th class="n">Per person</th><th class="n">Unsub</th><th class="n">Spam</th><th class="n">vs before</th></tr></thead><tbody>
+  ${rows.map((f) => { const p = prevOf(f); const open = S.perfOpen.has(f.flow_id); return `<tr class="pclick" data-pf="toggleFlow" data-id="${esc(f.flow_id)}"><td><span class="pst ${/live/i.test(f.status || '') ? 'live' : ''}">${label(f.status)}</span></td><td class="pname">${open ? '▾' : '▸'} ${esc(f.name)}</td><td class="muted">${esc(String(f.trigger || '–').replace(/_/g, ' ').toLowerCase())}</td>${line(f)}<td class="n">${pDelta(f.revenue, p?.revenue)}</td></tr>
+    ${open ? msgs(f).map((x) => `<tr class="pmsg"><td></td><td class="pname">${esc(x.name)}</td><td></td>${line(x)}<td></td></tr>`).join('') || '<tr class="pmsg"><td></td><td colspan="12" class="muted-note">No email breakdown for this flow.</td></tr>' : ''}`; }).join('') || '<tr><td colspan="13" class="muted-note">No flow data yet.</td></tr>'}</tbody></table></div>`;
 }
 function perfPage() {
   const P = S.perf; if (!P) return '<div class="muted-note" style="padding:24px">Loading…</div>';
   const brands = S.brands.filter((b) => !b.archived && b.brand_group === 'main').sort((a, b) => a.name.localeCompare(b.name));
-  if (!brands.some((b) => b.id === S.perfBrand)) S.perfBrand = (brands.find((b) => P.connected.has(b.id)) || brands[0])?.id;
-  const sel = brands.find((b) => b.id === S.perfBrand); const info = new Map(brands.map((b) => [b.id, perfBrand(b)]));
-  const card = (b) => { const i = info.get(b.id); const on = P.connected.has(b.id);
-    return `<button class="pcard ${b.id === S.perfBrand ? 'on' : ''}" data-pf="pick" data-id="${b.id}"><span class="phead"><span class="pdot ${i.dot}"></span>${brandLogo(b, 16)}<b>${esc(b.name)}</b><span class="pconn ${on ? 'yes' : ''}">${on ? 'Connected' : 'Not connected'}</span></span>
-      ${on && i.rf?.refreshed_at ? `<span class="pbig">${pNum(i.rev)}</span><span class="psub ${i.change == null ? '' : i.change < 0 ? 'late' : 'ok'}">${i.change == null ? 'No previous period' : (i.change >= 0 ? '+' : '') + (i.change * 100).toFixed(0) + '% vs previous 30 days'}</span>
-        <span class="pmini"><span>Click ${pPct(i.click)}</span><span>Unsub ${pPct(i.unsub)}</span></span>` : `<span class="psub">${on ? (i.rf?.error ? esc(i.rf.error) : 'Waiting for the first refresh') : 'Add a Klaviyo key to see numbers'}</span>`}</button>`; };
-  const flags = P.flags.map((f) => `<div class="pflag"><span class="pdot red"></span><b>${esc(f.brand)}</b><span class="pw">${esc(f.what)}</span><span class="pd">${esc(f.detail)}</span></div>`).join('');
-  let detail = '';
-  if (sel) {
-    const i = info.get(sel.id); const on = P.connected.has(sel.id);
-    const per = S.perfPeriod; const camps = P.camps.filter((x) => x.brand_id === sel.id && x.period === per);
-    detail = `<section class="pbox"><div class="phead2"><h3>${esc(sel.name)}</h3><span class="pconn ${on ? 'yes' : ''}">${on ? 'Connected' : 'Not connected'}</span>
-      ${i.rf?.refreshed_at ? `<span class="psub">Updated ${esc(new Date(i.rf.refreshed_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}
-      <span class="spacer"></span>${on ? '<button class="btn small ghost" data-pf="removeKey">Disconnect</button>' : ''}</div>
-      ${on ? '' : `<div class="pkey"><p>Paste a read-only Klaviyo private API key for ${esc(sel.name)}. It is saved on the server and never shown again.</p>
-        <input id="pf-key" type="password" autocomplete="off" placeholder="pk_…" spellcheck="false"> <button class="btn small primary" data-pf="saveKey">Save key</button></div>`}
-      ${on && i.rf?.error ? `<div class="pflag"><span class="pdot orange"></span><span class="pd">${esc(i.rf.error)}</span></div>` : ''}
-      ${on && i.flags.length ? `<div class="pflags small">${i.flags.map((f) => `<div class="pflag"><span class="pdot red"></span><span class="pw">${esc(f.what)}</span><span class="pd">${esc(f.detail)}</span></div>`).join('')}</div>` : ''}
-      ${on ? `<div class="pgrid"><div><span class="psub">Email revenue, 30 days</span><b class="pbig">${pNum(i.rev)}</b></div><div><span class="psub">Campaigns</span><b>${pNum(pSum(i.c30, 'revenue'))}</b></div><div><span class="psub">Flows</span><b>${pNum(pSum(i.f30, 'revenue'))}</b></div><div><span class="psub">Previous 30 days</span><b>${pNum(i.prev)}</b></div></div>
-      <div class="phead2"><h4>Campaigns</h4><span class="tabs seg">${[['d7', 'Last 7 days'], ['d30', 'Last 30 days']].map(([k, l]) => `<button data-pf="period" data-k="${k}" class="${per === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>${perfTable(camps, 'camps')}
-      <div class="phead2"><h4>Flows, last 30 days</h4></div>${perfTable(P.flows.filter((x) => x.brand_id === sel.id && x.period === 'd30'), 'flows')}
-      <p class="muted-note">*Open rates are inflated by Apple Mail privacy, so they are shown but never flagged. Revenue is Klaviyo's "Placed Order" value, in the store's currency.</p>` : ''}</section>`;
-  }
-  const rules = [['click', 'Click rate below', 'click_min', '%'], ['unsub', 'Unsubscribe rate above', 'unsub_max', '%'], ['spam', 'Spam complaint rate above', 'spam_max', '%'], ['bounce', 'Bounce rate above', 'bounce_max', '%'],
-    ['revenue', '30-day email revenue down more than', 'revenue_drop', '%'], ['flowzero', 'A flow with no revenue in 30 days that had revenue before', null], ['nosend', 'No campaign sent in the last', 'no_campaign_days', 'days']];
-  const settings = S.perfSettings ? `<section class="pbox"><div class="phead2"><h3>Red flag rules</h3></div>${rules.map(([k, l, f, u]) => `<label class="prule"><input type="checkbox" data-rule="${k}" ${P.st.off?.includes(k) ? '' : 'checked'}> <span>${l}</span>
+  const sel = brands.find((b) => b.id === S.perfBrand); const on = sel && P.connected.has(sel.id);
+  const R = perfRange();
+  const picker = `<div class="ppick"><input id="pf-pick" list="pf-brands" placeholder="Search or choose a brand…" value="${esc(sel ? sel.name : '')}" autocomplete="off" data-pf-pick>
+    <datalist id="pf-brands">${brands.map((b) => `<option value="${esc(b.name)}">${P.connected.has(b.id) ? '' : 'Connect Klaviyo'}</option>`).join('')}</datalist>
+    <span class="tabs seg">${[['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['month', 'This month'], ['custom', 'Custom']].map(([k, l]) => `<button data-pf="range" data-k="${k}" class="${S.perfRange.key === k ? 'on' : ''}">${l}</button>`).join('')}</span>
+    ${S.perfRange.key === 'custom' ? `<input type="date" class="input pdate" data-pf-date="start" value="${R.start}"> to <input type="date" class="input pdate" data-pf-date="end" value="${R.end}">` : ''}</div>
+    <div class="psub" style="margin:2px 0 14px">${esc(new Date(R.start + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }))} to ${esc(new Date(R.end + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }))}. Every arrow compares with the ${R.len} days before.</div>`;
+  const settings = S.perfSettings ? (() => { const rules = [['click', 'Click rate below', 'click_min', '%'], ['unsub', 'Unsubscribe rate above', 'unsub_max', '%'], ['spam', 'Spam complaint rate above', 'spam_max', '%'], ['bounce', 'Bounce rate above', 'bounce_max', '%'],
+    ['revenue', 'Email revenue down more than', 'revenue_drop', '%'], ['flowzero', 'A live flow with no revenue that had revenue before', null], ['nosend', 'No campaign sent in the last', 'no_campaign_days', 'days']];
+    return `<section class="pbox"><div class="phead2"><h3>Red flag rules</h3></div>${rules.map(([k, l, f, u]) => `<label class="prule"><input type="checkbox" data-rule="${k}" ${P.st.off?.includes(k) ? '' : 'checked'}> <span>${l}</span>
       ${f ? `<input type="number" step="any" data-field="${f}" value="${u === '%' ? +(P.st[f] * 100).toFixed(3) : P.st[f]}"> ${u}` : ''}</label>`).join('')}
-    <div style="margin-top:10px"><button class="btn small primary" data-pf="saveSettings">Save rules</button> <button class="btn small ghost" data-pf="settings">Close</button></div></section>` : '';
-  return `<div class="dash perf">${settings}
-    <section class="pbox"><div class="phead2"><h3>Needs attention</h3><span class="psub">${P.flags.length ? P.flags.length + ' red flag' + (P.flags.length > 1 ? 's' : '') : ''}</span></div>${flags || '<div class="muted-note">Nothing needs attention.</div>'}</section>
-    <div class="pcards">${brands.map(card).join('')}</div>${detail}</div>`;
+    <div style="margin-top:10px"><button class="btn small primary" data-pf="saveSettings">Save rules</button> <button class="btn small ghost" data-pf="settings">Close</button></div></section>`; })() : '';
+  if (!sel) return `<div class="dash perf">${settings}${picker}<div class="muted-note">Choose a brand above.</div></div>`;
+  if (!on) return `<div class="dash perf">${settings}${picker}<section class="pbox"><div class="phead2"><h3>${esc(sel.name)}</h3><span class="pconn">Connect Klaviyo</span></div><div class="pkey"><p>Paste a read-only Klaviyo private API key for ${esc(sel.name)}. It is saved on the server and never shown again.</p>
+    <input id="pf-key" type="password" autocomplete="off" placeholder="pk_…" spellcheck="false"> <button class="btn small primary" data-pf="saveKey">Save key</button></div></section></div>`;
+  const rf = P.refresh.get(sel.id) || {};
+  if (!rf.refreshed_at) return `<div class="dash perf">${settings}${picker}<section class="pbox"><div class="phead2"><h3>${esc(sel.name)}</h3><span class="pconn yes">Connected</span><span class="spacer"></span><button class="btn small ghost" data-pf="removeKey">Disconnect</button></div>
+    <div class="muted-note">${rf.error ? esc(rf.error) : 'Connected. Click Refresh now at the top to pull the numbers (a few minutes the first time).'}</div></section></div>`;
+  const m = perfModel(sel.id); if (!m) { perfBrandLoad(sel.id).then(() => render()); return '<div class="muted-note" style="padding:24px">Loading…</div>'; }
+  const cur = rf.currency || 'USD'; const money = (v) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(Number(v) || 0); } catch { return pNum(v); } };
+  const series = (k) => m.cur.map((d) => d[k]);
+  const tile = (label, tip, val, cur_, prev_, spk, lower = false, big = false) => `<div class="ptile ${big ? 'big' : ''}"><span class="pk">${label} ${info(tip)}</span><b>${val}</b><span class="prow">${pDelta(cur_, prev_, lower)}${spk || ''}</span></div>`;
+  const rateSpark = (k) => spark(m.camps.slice().sort((a, b) => (a.send_time > b.send_time ? 1 : -1)).map((c) => c[k]), k !== 'unsub_rate');
+  const share = m.store > 0 ? m.email / m.store : null;
+  const ins = perfInsights(m, sel.name, money); const flags = P.flags.filter((f) => f.brand_id === sel.id);
+  return `<div class="dash perf">${settings}${picker}
+    <section class="pbox pins"><div class="phead2"><h3>What is going on</h3><span class="psub">Updated ${esc(new Date(rf.refreshed_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span><span class="spacer"></span><button class="btn small ghost" data-pf="removeKey">Disconnect</button></div>
+      ${ins.map((t) => `<p>${esc(t)}</p>`).join('') || '<p class="muted-note">No numbers in this period yet.</p>'}</section>
+    <div class="ptiles">
+      ${tile('Total store revenue', 'store', money(m.store), m.store, m.pStore, spark(series('store_rev')), false, true)}
+      ${tile('Money made from emails', 'email', money(m.email), m.email, m.pEmail, spark(series('email_rev')), false, true)}
+      <div class="ptile"><span class="pk">Email share of store ${info('email')}</span><b>${share == null ? '–' : (share * 100).toFixed(0) + '%'}</b><span class="prow">${pDelta(share, m.pStore > 0 ? m.pEmail / m.pStore : null)}</span></div>
+      ${tile('From campaigns', 'camp', money(m.campRev), m.campRev, m.pCampRev, spark(series('email_rev').map((v, i) => Math.max(0, v - (m.cur[i].flow_rev || 0)))))}
+      ${tile('From flows', 'flow', money(m.flowRev), m.flowRev, m.pFlowRev, spark(series('flow_rev')))}
+      ${tile('Orders from email', 'orders', pNum(m.orders), m.orders, m.pOrders, spark(series('email_orders')))}
+      ${tile('People who clicked', 'click', pPct(m.click), m.click, m.pClick, rateSpark('click_rate'))}
+      ${tile('People who bought', 'conv', pPct(m.conv), m.conv, m.pConv, rateSpark('conversion_rate'))}
+      ${tile('People who unsubscribed', 'unsub', pPct(m.unsub), m.unsub, m.pUnsub, rateSpark('unsub_rate'), true)}</div>
+    <div class="pcols"><section class="pbox"><div class="phead2"><h3>Every day</h3></div>${lineChart(m.cur, money)}</section><section class="pbox"><div class="phead2"><h3>Campaigns vs flows</h3></div>${barChart(m.cur, money)}</section></div>
+    <section class="pbox"><div class="phead2"><h3>Needs attention</h3><span class="psub">Judged on the last 30 days. ${flags.length ? flags.length + ' red flag' + (flags.length > 1 ? 's' : '') : ''}</span></div>
+      ${flags.map((f) => `<div class="pflag"><span class="pdot red"></span><span class="pw"><b>${esc(f.what)}</b><br><span class="pd">${esc(f.detail)}</span></span><span class="pd">${esc(CHECK[f.rule] || '')}</span></div>`).join('') || '<div class="muted-note">Nothing needs attention. Nice.</div>'}</section>
+    <section class="pbox"><div class="phead2"><h3>Campaigns</h3><span class="psub">One-off emails sent on a date</span></div>${perfCampTable(m, money)}</section>
+    <section class="pbox"><div class="phead2"><h3>Flows</h3><span class="psub">Automatic emails. Click a flow to see each email in it. Live flows first.</span></div>${perfFlowTable(m, money)}</section>
+    <p class="muted-note">*"Opened" is inflated by Apple Mail privacy, so it is grey and never flagged. All money is in the store's own currency (${esc(cur)}).</p></div>`;
 }
 async function perfCall(body) {
   const { data, error } = await sb.functions.invoke('perf', { body });
   if (error) { let m = 'Something went wrong. Try again.'; try { m = (await error.context.json()).error || m; } catch { /* keep default */ } throw new Error(m); }
   return data;
 }
+document.addEventListener('input', (e) => { const t = e.target; if (t.matches?.('[data-pf-search]') && isAdmin()) { S.perfSearch = t.value; const pos = t.selectionStart; render(); const n = document.querySelector('[data-pf-search]'); n?.focus(); n?.setSelectionRange(pos, pos); } });
+document.addEventListener('change', async (e) => {
+  const t = e.target; if (!isAdmin()) return;
+  if (t.matches?.('[data-pf-pick]')) {
+    const b = S.brands.find((x) => x.brand_group === 'main' && x.name.toLowerCase() === t.value.trim().toLowerCase());
+    if (b) { S.perfBrand = b.id; if (S.perf.connected.has(b.id)) await perfBrandLoad(b.id); render(); }
+  } else if (t.matches?.('[data-pf-date]')) { S.perfRange[t.dataset.pfDate] = t.value; render(); }
+});
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-pf]'); if (!el || !isAdmin()) return;
   const a = el.dataset.pf; const P = S.perf;
-  if (a === 'pick') { S.perfBrand = el.dataset.id; render(); }
-  else if (a === 'period') { S.perfPeriod = el.dataset.k; render(); }
+  if (a === 'range') { S.perfRange.key = el.dataset.k; if (el.dataset.k === 'custom' && !S.perfRange.start) { const r = perfRange(); S.perfRange.start = r.start; S.perfRange.end = r.end; } render(); }
   else if (a === 'sort') { const k = S.perfSort[el.dataset.kind]; const key = el.dataset.k; k.dir = k.key === key ? -k.dir : -1; k.key = key; render(); }
+  else if (a === 'toggleFlow') { const id = el.dataset.id; S.perfOpen.has(id) ? S.perfOpen.delete(id) : S.perfOpen.add(id); render(); }
   else if (a === 'settings') { S.perfSettings = !S.perfSettings; render(); }
   else if (a === 'saveSettings') {
     const patch = { off: [...document.querySelectorAll('[data-rule]')].filter((x) => !x.checked).map((x) => x.dataset.rule) };
-    for (const f of document.querySelectorAll('[data-field]')) { const v = Number(f.value); if (!Number.isFinite(v) || v < 0) { toast('Check the numbers.', { error: true }); return; } patch[f.dataset.field] = f.dataset.field === 'no_campaign_days' ? Math.round(v) : v / (f.dataset.field.endsWith('max') || f.dataset.field.endsWith('min') || f.dataset.field === 'revenue_drop' ? 100 : 1); }
+    for (const f of document.querySelectorAll('[data-field]')) { const v = Number(f.value); if (!Number.isFinite(v) || v < 0) { toast('Check the numbers.', { error: true }); return; } patch[f.dataset.field] = f.dataset.field === 'no_campaign_days' ? Math.round(v) : v / 100; }
     const { error } = await sb.from('perf_settings').update(patch).eq('id', 1);
     if (error) { toast('Could not save the rules.', { error: true }); return; }
     S.perfSettings = false; await perfLoad(); toast('Rules saved');
   }
   else if (a === 'saveKey') {
-    const inp = document.getElementById('pf-key'); const key = inp?.value.trim(); if (!key) return;
-    el.disabled = true;
-    try { await perfCall({ action: 'save_key', brand_id: S.perfBrand, key }); inp.value = ''; toast('Connected. Click Refresh to pull the numbers.'); await perfLoad(); }
+    const inp = document.getElementById('pf-key'); const key = inp?.value.trim(); if (!key) return; el.disabled = true;
+    try { await perfCall({ action: 'save_key', brand_id: S.perfBrand, key }); inp.value = ''; toast('Connected. Click Refresh now to pull the numbers.'); await perfLoad(); }
     catch (err) { toast(err.message, { error: true }); el.disabled = false; }
   }
   else if (a === 'removeKey') {
     if (!confirm('Disconnect this brand? Its saved key and numbers are deleted.')) return;
-    try { await perfCall({ action: 'remove_key', brand_id: S.perfBrand }); await perfLoad(); toast('Disconnected'); } catch (err) { toast(err.message, { error: true }); }
+    try { await perfCall({ action: 'remove_key', brand_id: S.perfBrand }); delete P.data[S.perfBrand]; await perfLoad(); toast('Disconnected'); } catch (err) { toast(err.message, { error: true }); }
+  }
+  else if (a === 'loadFlows') {
+    if (S.perfBusy) return; const r = perfRange(); S.perfBusy = 'Loading flows…'; render();
+    try { await perfCall({ action: 'flow_range', brand_id: S.perfBrand, start: r.start, end: r.end }); await perfLoad(); } catch (err) { toast(err.message, { error: true }); }
+    S.perfBusy = ''; render();
   }
   else if (a === 'refresh') {
-    if (S.perfBusy || !P) return; const brand = S.perfBrand;
-    try {
-      for (let step = 1; step <= 5; step++) { S.perfBusy = `Refreshing ${step}/5…`; render(); await perfCall({ step, ...(P.connected.size > 1 && brand && P.connected.has(brand) ? {} : {}) }); }
-      toast('Numbers refreshed');
-    } catch (err) { toast(err.message, { error: true }); }
+    if (S.perfBusy || !P) return;
+    try { for (let step = 1; step <= 8; step++) { S.perfBusy = `Refreshing ${step}/8…`; render(); await perfCall({ step }); } toast('Numbers refreshed'); } catch (err) { toast(err.message, { error: true }); }
     S.perfBusy = ''; await perfLoad();
   }
 });
