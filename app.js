@@ -1391,7 +1391,18 @@ document.addEventListener('click', async (e) => {
   }
   else if (a === 'refresh') {
     if (S.perfBusy || !P) return;
-    try { for (let step = 1; step <= 8; step++) { S.perfBusy = `Refreshing ${step}/8…`; render(); await perfCall({ step }); } toast('Numbers refreshed'); } catch (err) { toast(err.message, { error: true }); }
+    try {
+      let problem = '';
+      for (let step = 1; step <= 8; step++) {
+        for (let tryNo = 0; tryNo < 4; tryNo++) {
+          S.perfBusy = `Refreshing ${step}/8…`; render();
+          const out = await perfCall({ step }); const errs = (out.results || []).filter((x) => x && x.ok === false).map((x) => x.error);
+          if (errs.includes('RATE_LIMIT') && tryNo < 3) { S.perfBusy = `Klaviyo asked us to wait (${step}/8)…`; render(); await new Promise((r) => setTimeout(r, 40000)); continue; }
+          problem = problem || errs.find((x) => x && x !== 'RATE_LIMIT') || ''; break;
+        }
+      }
+      if (problem) toast(problem, { error: true }); else toast('Numbers refreshed');
+    } catch (err) { toast(err.message, { error: true }); }
     S.perfBusy = ''; await perfLoad();
   }
 });
