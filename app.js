@@ -1144,7 +1144,7 @@ function brandLogo(b, size = 18) {
 
 // ---- theme
 function applyTheme() {
-  const pref = localStorage.getItem('pm.theme') || 'system';
+  const pref = localStorage.getItem('pm.theme') || 'light';
   const dark = pref === 'dark' || (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 }
