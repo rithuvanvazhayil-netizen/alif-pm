@@ -2222,6 +2222,7 @@ function renderSide() {
     <nav>
       ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)}
       ${nav('#/mine', isAdmin() && (toReview().length + withClient().length + toSchedule().length) ? `My tasks${toSchedule().length ? ` <i class="review-badge sched-badge" title="Emails to schedule">${toSchedule().length}</i>` : ''}${toReview().length + withClient().length ? ` <i class="review-badge" title="Emails to review or send to a client">${toReview().length + withClient().length}</i>` : ''}` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
+      ${isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''}
       ${nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)}
       ${S.mine ? nav('#/personal', 'Personal', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : ''}
     </nav>
@@ -2229,7 +2230,6 @@ function renderSide() {
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
     ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
     ${isAdmin() ? section('admin', 'Only you (admin)', nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard', NAV_IC.dashboard)
-      + nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all)
       + nav('#/performance', 'Performance', S.perf?.flags?.length || '', r.page === 'performance', NAV_IC.dashboard)
       + S.tools.filter((t) => t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')
       + nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands', NAV_IC.brands)
