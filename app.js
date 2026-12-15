@@ -1222,7 +1222,10 @@ const pDelta = (cur, prev, lowerIsBetter = false) => {
 };
 function perfModel(id) {
   const P = S.perf; const D = P.data[id]; if (!D) return null; const R = perfRange(); const rf = P.refresh.get(id) || {}; const st = P.st;
-  const cur = D.daily.filter((x) => x.day >= R.start && x.day <= R.end); const prv = D.daily.filter((x) => x.day >= R.pStart && x.day <= R.pEnd);
+  // Klaviyo's channel split can be missing, so email money = campaign money (on its send day) + flow money.
+  const cdays = new Map(); for (const c of D.camps) if (c.send_time) { const d = uymd(new Date(c.send_time)); const o = cdays.get(d) || { r: 0, n: 0 }; o.r += Number(c.revenue) || 0; o.n += Number(c.orders) || 0; cdays.set(d, o); }
+  const days = D.daily.map((x) => ({ ...x, email_rev: (Number(x.flow_rev) || 0) + (cdays.get(x.day)?.r || 0), email_orders: Number(x.email_orders) || 0 }));
+  const cur = days.filter((x) => x.day >= R.start && x.day <= R.end); const prv = days.filter((x) => x.day >= R.pStart && x.day <= R.pEnd);
   const campsIn = (a, b) => D.camps.filter((c) => c.send_time && uymd(new Date(c.send_time)) >= a && uymd(new Date(c.send_time)) <= b && c.recipients > 0);
   const camps = campsIn(R.start, R.end); const pcamps = campsIn(R.pStart, R.pEnd);
   const sum = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
@@ -1230,7 +1233,9 @@ function perfModel(id) {
   const flows = fPeriod ? D.flows.filter((f) => f.period === fPeriod[0]) : []; const pflows = fPeriod ? D.flows.filter((f) => f.period === fPeriod[1]) : [];
   const m = { R, rf, D, cur, prv, camps, pcamps, flows, pflows, fPeriod, needFlows: !fPeriod,
     store: sum(cur, 'store_rev'), pStore: sum(prv, 'store_rev'), email: sum(cur, 'email_rev'), pEmail: sum(prv, 'email_rev'), flowRev: sum(cur, 'flow_rev'), pFlowRev: sum(prv, 'flow_rev'),
-    orders: sum(cur, 'email_orders'), pOrders: sum(prv, 'email_orders') };
+    orders: 0, pOrders: 0 };
+  m.orders = camps.reduce((a, c) => a + (Number(c.orders) || 0), 0) + flows.reduce((a, f) => a + (Number(f.orders) || 0), 0);
+  m.pOrders = pcamps.reduce((a, c) => a + (Number(c.orders) || 0), 0) + pflows.reduce((a, f) => a + (Number(f.orders) || 0), 0);
   m.campRev = Math.max(0, m.email - m.flowRev); m.pCampRev = Math.max(0, m.pEmail - m.pFlowRev);
   m.click = pWavg(camps, 'click_rate'); m.pClick = pWavg(pcamps, 'click_rate'); m.conv = pWavg(camps, 'conversion_rate'); m.pConv = pWavg(pcamps, 'conversion_rate');
   m.unsub = pWavg(camps, 'unsub_rate'); m.pUnsub = pWavg(pcamps, 'unsub_rate'); m.avgRpr = camps.length ? sum(camps, 'revenue') / (sum(camps, 'recipients') || 1) : null;
