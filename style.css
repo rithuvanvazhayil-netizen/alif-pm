@@ -1199,3 +1199,5 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .perf .prate { font-size: 14px; } .perf .pst { font-size: 14px; } .perf .ptable .pmsg td { background: #f4f4f4; }
 .perf .pflag { font-size: 16px; } .perf .pchart { max-height: 300px; }
 .perf .ptable td.n, .perf .ptable th.n { text-align: right; } .perf .pname { max-width: 360px; }
+.perf .prow { flex-wrap: wrap; row-gap: 8px; } .perf .pspark { width: 72px; } .perf .pdelta { white-space: nowrap; }
+.perf .pbar .ppick { flex: 1 1 70%; }
