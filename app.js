@@ -20,6 +20,7 @@ const S = {
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   reviewGroup: localStorage.getItem('pm.reviewGroup') ?? '',
   schedBrand: localStorage.getItem('pm.schedBrand') ?? '',
+  perf: null, perfBrand: null, perfPeriod: 'd30', perfBusy: '', perfSettings: false, perfSort: { camps: { key: 'send_time', dir: -1 }, flows: { key: 'revenue', dir: -1 } },
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
   mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
@@ -671,7 +672,7 @@ function parseRoute() {
   const [path, task] = raw.split('/t/');
   const home = isAdmin() ? 'today' : 'mine';   // designers land on their own tasks
   const [page, id] = (path || home).split('/');
-  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'personal'];
+  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'performance', 'personal'];
   S.route = { page: pages.includes(page) ? page : home, id: id || null, task: task || null };
 }
 const basePath = () => '#/' + S.route.page + (S.route.id ? '/' + S.route.id : '');
@@ -1174,6 +1175,112 @@ const NAV_IC = {
 };
 const toolIcon = (t) => /review desk/i.test(t.name) ? NAV_IC.desk : /design check/i.test(t.name) ? NAV_IC.check : /extract|image/i.test(t.name) ? NAV_IC.images : /font/i.test(t.name) ? NAV_IC.font : NAV_IC.tool;
 const ICON_GRID = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>';
+
+// ---- performance (admin only; numbers come from the database, never straight from Klaviyo)
+async function perfLoad() {
+  const [kc, rf, pc, pf, st, fl] = await Promise.all([sb.rpc('perf_connected'), sb.from('perf_refresh').select('*'), sb.from('perf_campaigns').select('*'),
+    sb.from('perf_flows').select('*'), sb.from('perf_settings').select('*').eq('id', 1).maybeSingle(), sb.rpc('perf_flags')]);
+  S.perf = { connected: new Set(kc.data || []), refresh: new Map((rf.data || []).map((x) => [x.brand_id, x])), camps: pc.data || [], flows: pf.data || [], st: st.data || {}, flags: fl.data || [] };
+  if (S.route.page === 'performance') render(); else repaint?.();
+}
+const pPct = (v, d = 2) => (v == null ? '–' : (Number(v) * 100).toFixed(d) + '%');
+const pNum = (v) => (v == null ? '–' : Math.round(Number(v)).toLocaleString());
+const pSum = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+const pWavg = (rows, k) => { const n = pSum(rows, 'recipients'); return n ? rows.reduce((a, r) => a + (Number(r[k]) || 0) * (Number(r.recipients) || 0), 0) / n : null; };
+function perfBrand(b) {
+  const P = S.perf; const c30 = P.camps.filter((x) => x.brand_id === b.id && x.period === 'd30'); const f30 = P.flows.filter((x) => x.brand_id === b.id && x.period === 'd30');
+  const cp = P.camps.filter((x) => x.brand_id === b.id && x.period === 'prev30'); const fp = P.flows.filter((x) => x.brand_id === b.id && x.period === 'prev30');
+  const rev = pSum(c30, 'revenue') + pSum(f30, 'revenue'); const prev = pSum(cp, 'revenue') + pSum(fp, 'revenue');
+  const flags = P.flags.filter((f) => f.brand_id === b.id); const rf = P.refresh.get(b.id); const st = P.st;
+  const change = prev > 0 ? (rev - prev) / prev : null;
+  let dot = 'grey';
+  if (P.connected.has(b.id) && rf?.refreshed_at) dot = flags.length ? 'red' : (change != null && change < -(st.revenue_drop || 0.2) / 2) || (pWavg(c30, 'click_rate') ?? 1) < (st.click_min || 0.01) * 1.5 || rf.error ? 'orange' : 'green';
+  return { c30, f30, rev, prev, change, click: pWavg(c30, 'click_rate'), unsub: pWavg(c30, 'unsub_rate'), flags, rf, dot };
+}
+function perfTable(rows, kind) {
+  const k = S.perfSort[kind]; const st = S.perf.st; const dir = k.dir;
+  const get = (r) => (k.key === 'name' ? String(r.name || '').toLowerCase() : k.key === 'send_time' ? r.send_time || '' : Number(r[k.key]) || 0);
+  const sorted = [...rows].sort((a, b) => (get(a) > get(b) ? 1 : get(a) < get(b) ? -1 : 0) * dir);
+  const th = (key, label, cls = '') => `<th class="${cls}"><button data-pf="sort" data-kind="${kind}" data-k="${key}">${label}${k.key === key ? (dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
+  const bad = (cond) => (cond ? 'class="pbad"' : '');
+  return `<div class="ptable-wrap"><table class="ptable"><thead><tr>${kind === 'camps' ? th('send_time', 'Sent') : th('status', 'Status')}${th('name', kind === 'camps' ? 'Campaign' : 'Flow')}${th('recipients', 'Recipients', 'n')}${th('open_rate', 'Open*', 'n')}${th('click_rate', 'Click', 'n')}${th('conversion_rate', 'Conv.', 'n')}${th('revenue', 'Revenue', 'n')}${th('rpr', 'Per recipient', 'n')}${th('unsub_rate', 'Unsub', 'n')}${th('spam_rate', 'Spam', 'n')}${th('bounce_rate', 'Bounce', 'n')}</tr></thead><tbody>
+    ${sorted.map((r) => `<tr><td>${kind === 'camps' ? esc(r.send_time ? new Date(r.send_time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '–') : esc(r.status || '–')}</td><td class="pname">${esc(r.name)}</td>
+      <td class="n">${pNum(r.recipients)}</td><td class="n">${pPct(r.open_rate, 1)}</td><td class="n" ${bad(kind === 'camps' && r.recipients > 0 && r.click_rate < st.click_min)}>${pPct(r.click_rate)}</td><td class="n">${pPct(r.conversion_rate)}</td>
+      <td class="n"><b>${pNum(r.revenue)}</b></td><td class="n">${Number(r.rpr || 0).toFixed(2)}</td><td class="n" ${bad(kind === 'camps' && r.unsub_rate > st.unsub_max)}>${pPct(r.unsub_rate)}</td><td class="n" ${bad(kind === 'camps' && r.spam_rate > st.spam_max)}>${pPct(r.spam_rate, 3)}</td><td class="n" ${bad(kind === 'camps' && r.bounce_rate > st.bounce_max)}>${pPct(r.bounce_rate)}</td></tr>`).join('') || '<tr><td colspan="11" class="muted-note">No data yet.</td></tr>'}</tbody></table></div>`;
+}
+function perfPage() {
+  const P = S.perf; if (!P) return '<div class="muted-note" style="padding:24px">Loading…</div>';
+  const brands = S.brands.filter((b) => !b.archived && b.brand_group === 'main').sort((a, b) => a.name.localeCompare(b.name));
+  if (!brands.some((b) => b.id === S.perfBrand)) S.perfBrand = (brands.find((b) => P.connected.has(b.id)) || brands[0])?.id;
+  const sel = brands.find((b) => b.id === S.perfBrand); const info = new Map(brands.map((b) => [b.id, perfBrand(b)]));
+  const card = (b) => { const i = info.get(b.id); const on = P.connected.has(b.id);
+    return `<button class="pcard ${b.id === S.perfBrand ? 'on' : ''}" data-pf="pick" data-id="${b.id}"><span class="phead"><span class="pdot ${i.dot}"></span>${brandLogo(b, 16)}<b>${esc(b.name)}</b><span class="pconn ${on ? 'yes' : ''}">${on ? 'Connected' : 'Not connected'}</span></span>
+      ${on && i.rf?.refreshed_at ? `<span class="pbig">${pNum(i.rev)}</span><span class="psub ${i.change == null ? '' : i.change < 0 ? 'late' : 'ok'}">${i.change == null ? 'No previous period' : (i.change >= 0 ? '+' : '') + (i.change * 100).toFixed(0) + '% vs previous 30 days'}</span>
+        <span class="pmini"><span>Click ${pPct(i.click)}</span><span>Unsub ${pPct(i.unsub)}</span></span>` : `<span class="psub">${on ? (i.rf?.error ? esc(i.rf.error) : 'Waiting for the first refresh') : 'Add a Klaviyo key to see numbers'}</span>`}</button>`; };
+  const flags = P.flags.map((f) => `<div class="pflag"><span class="pdot red"></span><b>${esc(f.brand)}</b><span class="pw">${esc(f.what)}</span><span class="pd">${esc(f.detail)}</span></div>`).join('');
+  let detail = '';
+  if (sel) {
+    const i = info.get(sel.id); const on = P.connected.has(sel.id);
+    const per = S.perfPeriod; const camps = P.camps.filter((x) => x.brand_id === sel.id && x.period === per);
+    detail = `<section class="pbox"><div class="phead2"><h3>${esc(sel.name)}</h3><span class="pconn ${on ? 'yes' : ''}">${on ? 'Connected' : 'Not connected'}</span>
+      ${i.rf?.refreshed_at ? `<span class="psub">Updated ${esc(new Date(i.rf.refreshed_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}
+      <span class="spacer"></span>${on ? '<button class="btn small ghost" data-pf="removeKey">Disconnect</button>' : ''}</div>
+      ${on ? '' : `<div class="pkey"><p>Paste a read-only Klaviyo private API key for ${esc(sel.name)}. It is saved on the server and never shown again.</p>
+        <input id="pf-key" type="password" autocomplete="off" placeholder="pk_…" spellcheck="false"> <button class="btn small primary" data-pf="saveKey">Save key</button></div>`}
+      ${on && i.rf?.error ? `<div class="pflag"><span class="pdot orange"></span><span class="pd">${esc(i.rf.error)}</span></div>` : ''}
+      ${on && i.flags.length ? `<div class="pflags small">${i.flags.map((f) => `<div class="pflag"><span class="pdot red"></span><span class="pw">${esc(f.what)}</span><span class="pd">${esc(f.detail)}</span></div>`).join('')}</div>` : ''}
+      ${on ? `<div class="pgrid"><div><span class="psub">Email revenue, 30 days</span><b class="pbig">${pNum(i.rev)}</b></div><div><span class="psub">Campaigns</span><b>${pNum(pSum(i.c30, 'revenue'))}</b></div><div><span class="psub">Flows</span><b>${pNum(pSum(i.f30, 'revenue'))}</b></div><div><span class="psub">Previous 30 days</span><b>${pNum(i.prev)}</b></div></div>
+      <div class="phead2"><h4>Campaigns</h4><span class="tabs seg">${[['d7', 'Last 7 days'], ['d30', 'Last 30 days']].map(([k, l]) => `<button data-pf="period" data-k="${k}" class="${per === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>${perfTable(camps, 'camps')}
+      <div class="phead2"><h4>Flows, last 30 days</h4></div>${perfTable(P.flows.filter((x) => x.brand_id === sel.id && x.period === 'd30'), 'flows')}
+      <p class="muted-note">*Open rates are inflated by Apple Mail privacy, so they are shown but never flagged. Revenue is Klaviyo's "Placed Order" value, in the store's currency.</p>` : ''}</section>`;
+  }
+  const rules = [['click', 'Click rate below', 'click_min', '%'], ['unsub', 'Unsubscribe rate above', 'unsub_max', '%'], ['spam', 'Spam complaint rate above', 'spam_max', '%'], ['bounce', 'Bounce rate above', 'bounce_max', '%'],
+    ['revenue', '30-day email revenue down more than', 'revenue_drop', '%'], ['flowzero', 'A flow with no revenue in 30 days that had revenue before', null], ['nosend', 'No campaign sent in the last', 'no_campaign_days', 'days']];
+  const settings = S.perfSettings ? `<section class="pbox"><div class="phead2"><h3>Red flag rules</h3></div>${rules.map(([k, l, f, u]) => `<label class="prule"><input type="checkbox" data-rule="${k}" ${P.st.off?.includes(k) ? '' : 'checked'}> <span>${l}</span>
+      ${f ? `<input type="number" step="any" data-field="${f}" value="${u === '%' ? +(P.st[f] * 100).toFixed(3) : P.st[f]}"> ${u}` : ''}</label>`).join('')}
+    <div style="margin-top:10px"><button class="btn small primary" data-pf="saveSettings">Save rules</button> <button class="btn small ghost" data-pf="settings">Close</button></div></section>` : '';
+  return `<div class="dash perf">${settings}
+    <section class="pbox"><div class="phead2"><h3>Needs attention</h3><span class="psub">${P.flags.length ? P.flags.length + ' red flag' + (P.flags.length > 1 ? 's' : '') : ''}</span></div>${flags || '<div class="muted-note">Nothing needs attention.</div>'}</section>
+    <div class="pcards">${brands.map(card).join('')}</div>${detail}</div>`;
+}
+async function perfCall(body) {
+  const { data, error } = await sb.functions.invoke('perf', { body });
+  if (error) { let m = 'Something went wrong. Try again.'; try { m = (await error.context.json()).error || m; } catch { /* keep default */ } throw new Error(m); }
+  return data;
+}
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-pf]'); if (!el || !isAdmin()) return;
+  const a = el.dataset.pf; const P = S.perf;
+  if (a === 'pick') { S.perfBrand = el.dataset.id; render(); }
+  else if (a === 'period') { S.perfPeriod = el.dataset.k; render(); }
+  else if (a === 'sort') { const k = S.perfSort[el.dataset.kind]; const key = el.dataset.k; k.dir = k.key === key ? -k.dir : -1; k.key = key; render(); }
+  else if (a === 'settings') { S.perfSettings = !S.perfSettings; render(); }
+  else if (a === 'saveSettings') {
+    const patch = { off: [...document.querySelectorAll('[data-rule]')].filter((x) => !x.checked).map((x) => x.dataset.rule) };
+    for (const f of document.querySelectorAll('[data-field]')) { const v = Number(f.value); if (!Number.isFinite(v) || v < 0) { toast('Check the numbers.', { error: true }); return; } patch[f.dataset.field] = f.dataset.field === 'no_campaign_days' ? Math.round(v) : v / (f.dataset.field.endsWith('max') || f.dataset.field.endsWith('min') || f.dataset.field === 'revenue_drop' ? 100 : 1); }
+    const { error } = await sb.from('perf_settings').update(patch).eq('id', 1);
+    if (error) { toast('Could not save the rules.', { error: true }); return; }
+    S.perfSettings = false; await perfLoad(); toast('Rules saved');
+  }
+  else if (a === 'saveKey') {
+    const inp = document.getElementById('pf-key'); const key = inp?.value.trim(); if (!key) return;
+    el.disabled = true;
+    try { await perfCall({ action: 'save_key', brand_id: S.perfBrand, key }); inp.value = ''; toast('Connected. Click Refresh to pull the numbers.'); await perfLoad(); }
+    catch (err) { toast(err.message, { error: true }); el.disabled = false; }
+  }
+  else if (a === 'removeKey') {
+    if (!confirm('Disconnect this brand? Its saved key and numbers are deleted.')) return;
+    try { await perfCall({ action: 'remove_key', brand_id: S.perfBrand }); await perfLoad(); toast('Disconnected'); } catch (err) { toast(err.message, { error: true }); }
+  }
+  else if (a === 'refresh') {
+    if (S.perfBusy || !P) return; const brand = S.perfBrand;
+    try {
+      for (let step = 1; step <= 5; step++) { S.perfBusy = `Refreshing ${step}/5…`; render(); await perfCall({ step, ...(P.connected.size > 1 && brand && P.connected.has(brand) ? {} : {}) }); }
+      toast('Numbers refreshed');
+    } catch (err) { toast(err.message, { error: true }); }
+    S.perfBusy = ''; await perfLoad();
+  }
+});
 
 // ---- dashboard
 function dashboardPage() {
@@ -1876,6 +1983,7 @@ function renderSide() {
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
     ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
     ${isAdmin() ? section('admin', 'Only you (admin)', nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard', NAV_IC.dashboard)
+      + nav('#/performance', 'Performance', S.perf?.flags?.length || '', r.page === 'performance', NAV_IC.dashboard)
       + S.tools.filter((t) => t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')
       + nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands', NAV_IC.brands)
       + nav('#/team', 'Team', S.profiles.filter((p) => !p.active).length ? `${S.profiles.filter((p) => !p.active).length} waiting` : '', r.page === 'team', NAV_IC.team)) : ''}
@@ -2026,6 +2134,13 @@ function renderMain() {
   if (r.page === 'brands') {
     paint(top, `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newBrand">Add brand</button>' : ''}</div>`);
     paint(content, brandsPage()); return;
+  }
+  if (r.page === 'performance') {
+    if (!isAdmin()) { go('#/mine'); return; }
+    if (!S.perf) perfLoad();
+    paint(top, `<div class="topbar">${menu}<h2>Performance</h2><span class="spacer"></span><button class="btn small ghost" data-pf="settings">Red flag rules</button> <button class="btn small primary" data-pf="refresh" ${S.perfBusy ? 'disabled' : ''}>${S.perfBusy ? esc(S.perfBusy) : 'Refresh'}</button></div>
+      <div class="subline"><span>Klaviyo email numbers, read only. Pulled every day at 6 AM Qatar time. Only you can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`);
+    paint(content, perfPage()); return;
   }
   if (r.page === 'dashboard') {
     if (!isAdmin()) { go('#/mine'); return; }
