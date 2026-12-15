@@ -19,6 +19,7 @@ const S = {
   f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' },
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   reviewGroup: localStorage.getItem('pm.reviewGroup') ?? '',
+  schedBrand: localStorage.getItem('pm.schedBrand') ?? '',
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
   mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
@@ -52,11 +53,13 @@ function flowFor(task) {
   const group = brandOf(task.brand_id)?.brand_group || 'main';
   return [...S.statuses].sort((a, b) => a.position - b.position)
     .filter((s) => (needsDesign || !s.design_only) && (!s.brand_group || s.brand_group === group)   // internal review is LTV Lab only
-      && (s.key !== CLIENT || !!brandOf(task.brand_id)?.client_review));   // client review only for brands whose client approves
+      && (s.key !== CLIENT || !!brandOf(task.brand_id)?.client_review)
+      && (s.key !== READY || task.category === 'campaign'));   // flows and LTV Lab go straight to complete   // client review only for brands whose client approves
 }
 // LTV Lab design emails: only the admin can take one past internal review (the database enforces this too)
 const REVIEW = 'internal_review';
 const CLIENT = 'client_review';
+const READY = 'ready_to_schedule';   // uploaded to Klaviyo as a draft, not yet scheduled (main-brand campaigns only)
 // where the admin reviews: LTV Lab = Internal review; main brands = Design completed (the designer finishing it is the cue)
 const gateKey = (task) => (brandOf(task.brand_id)?.brand_group === 'ltv' ? REVIEW : typeOf(task.type).needs_design ? 'design_completed' : null);
 const isReviewable = (t) => t.status === gateKey(t);
@@ -107,7 +110,7 @@ function fmtSend(t, short) {
 const sendLate = (t) => { const d = sendDate(t); if (!d || isDone(t)) return false; return t.send_time_set ? d < new Date() : d < dayStart(new Date()); };
 // Due date: the day the designer must finish. Always 10 days before the send date (the database sets it; it can be edited by hand).
 const DUE_GAP_DAYS = 10;
-const WORK_DONE = new Set(['design_completed', 'client_review', 'upload_to_klaviyo', 'complete']);
+const WORK_DONE = new Set(['design_completed', 'client_review', 'upload_to_klaviyo', 'ready_to_schedule', 'complete']);
 const workDone = (t) => isDone(t) || WORK_DONE.has(t.status);
 function dueDate(t) { if (!t.due_at) return null; const d = new Date(t.due_at); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); }
 const dueFromSend = (t) => { const d = sendDate(t); if (!d) return null; const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate() - DUE_GAP_DAYS, 12)); return x.toISOString(); };
@@ -1865,7 +1868,7 @@ function renderSide() {
     <div class="side-scroll">
     <nav>
       ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)}
-      ${nav('#/mine', isAdmin() && toReview().length + withClient().length ? `My tasks <i class="review-badge" title="Emails to review or send to a client">${toReview().length + withClient().length}</i>` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
+      ${nav('#/mine', isAdmin() && (toReview().length + withClient().length + toSchedule().length) ? `My tasks${toSchedule().length ? ` <i class="review-badge sched-badge" title="Emails to schedule">${toSchedule().length}</i>` : ''}${toReview().length + withClient().length ? ` <i class="review-badge" title="Emails to review or send to a client">${toReview().length + withClient().length}</i>` : ''}` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
       ${nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)}
       ${S.mine ? nav('#/personal', 'Personal', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : ''}
     </nav>
@@ -1922,6 +1925,7 @@ function hero(page) {
     <div class="hero-chip"><i></i>${esc(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }))}</div>
     <h1>${esc((S.me.name || '').trim().split(/\s+/)[0] || 'Hello')},<br><em>${line}</em></h1>
     <div class="stats">
+      ${personal && isAdmin() ? (() => { const q = toSchedule(); const hot = q.filter((t) => schedUrgency(t).n).length; return tile(null, 'To schedule', q.length, hot ? `${hot} due by tomorrow` : 'Uploaded, not scheduled', hot ? 'bad' : ''); })() : ''}
       ${personal ? tile('', 'My tasks', open.length, 'Assigned to you') : ''}
       ${tile('overdue', 'Overdue', late, 'Past due date', 'bad')}
       ${tile('today', 'Today', today, 'Sends today', 'warn')}
@@ -1931,14 +1935,48 @@ function hero(page) {
     </div>
   </section>`;
 }
-function reviewPanel() {
+// ---- My tasks sections: Emails to schedule, Waiting for your review, Emails for client review
+const QTZ = 'Asia/Qatar';
+const MYSEC = 'pm.mysec';
+const closedMy = () => { try { return new Set(JSON.parse(localStorage.getItem(MYSEC) || '[]')); } catch { return new Set(); } };
+const MY_KEYS = ['sched', 'review', 'client'];
+const secChev = (key, shut) => `<button class="sec-chev" data-act="mySec" data-id="${key}" aria-expanded="${!shut}" aria-label="${shut ? 'Expand' : 'Collapse'} this section" title="${shut ? 'Expand' : 'Collapse'}"><span class="chev ${shut ? 'shut' : ''}">▾</span></button>`;
+const toSchedule = () => [...S.tasks.values()].filter((t) => t.status === READY && !t.archived && !brandOf(t.brand_id)?.archived)
+  .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
+// red: send date passed or today, orange: tomorrow, otherwise normal. Days are Qatar days.
+function schedUrgency(t) {
+  const d = sendDate(t); if (!d) return { cls: '', label: 'No send date' };
+  const ymd = (x) => x.toLocaleDateString('en-CA', { timeZone: QTZ });
+  const day = t.send_time_set ? ymd(d) : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const diff = Math.round((Date.parse(day) - Date.parse(ymd(new Date()))) / 864e5);
+  return diff < 0 ? { cls: 'late', label: 'Overdue', n: 1 } : diff === 0 ? { cls: 'late', label: 'Today', n: 1 } : diff === 1 ? { cls: 'soon', label: 'Tomorrow', n: 1 } : { cls: '', label: `In ${diff} days` };
+}
+function schedSend(t) {
+  const d = sendDate(t); if (!d) return '';
+  if (!t.send_time_set) return fmtDay(d);
+  return `${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: QTZ })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: QTZ })} Qatar`;
+}
+function schedulePanel(shut) {
+  if (!isAdmin()) return '';
+  const all = toSchedule();
+  const brands = [...new Map(all.map((t) => [t.brand_id, brandOf(t.brand_id)])).values()].filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  const g = brands.some((b) => b.id === S.schedBrand) ? S.schedBrand : '';
+  const list = all.filter((t) => !g || t.brand_id === g);
+  const pill = (k, l, n) => `<button data-sbrand="${esc(k)}" class="${g === k ? 'on' : ''}">${esc(l)} ${n}</button>`;
+  const rows = list.map((t) => { const u = schedUrgency(t); const kl = safeUrl(t.klaviyo_url);
+    return `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw">${esc(schedSend(t))}</span><span class="urg ${u.cls}">${esc(u.label)}</span>${kl ? `<a class="btn small" href="${esc(kl)}" target="_blank" rel="noopener">Klaviyo ↗</a>` : ''}<button class="btn small primary" data-act="markScheduled" data-id="${t.id}" title="Sets it to Complete: you scheduled it in Klaviyo">Mark scheduled</button></div>`; }).join('');
+  return `<section class="review-box"><div class="review-head">${secChev('sched', shut)}<span class="dot" style="--c:${esc(statusOf(READY)?.color || '#f5a524')}"></span><b>${all.length ? `${all.length} email${all.length > 1 ? 's' : ''} to schedule` : 'Nothing to schedule. All caught up.'}</b>
+    ${all.length ? `<span class="tabs seg">${pill('', 'All', all.length)}${brands.map((b) => pill(b.id, b.name, all.filter((t) => t.brand_id === b.id).length)).join('')}</span>` : ''}</div>
+    ${shut ? '' : rows}</section>`;
+}
+function reviewPanel(shut) {
   if (!isAdmin()) return '';
   const all = toReview(); const g = S.reviewGroup || '';
   const cnt = (k) => all.filter((t) => !k || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === k).length;
   const list = all.filter((t) => !g || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === g);
-  return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf('design_completed').color)}"></span><b>${list.length ? `${list.length} email${list.length > 1 ? 's' : ''} to review` : 'Nothing waiting for your review'}</b>
+  return `<section class="review-box"><div class="review-head">${secChev('review', shut)}<span class="dot" style="--c:${esc(statusOf('design_completed').color)}"></span><b>${list.length ? `${list.length} email${list.length > 1 ? 's' : ''} to review` : 'Nothing waiting for your review'}</b>
     <span class="tabs seg">${[['', 'All'], ['main', 'Main brands'], ['ltv', 'LTV Lab']].map(([k, l]) => `<button data-rgroup="${k}" class="${g === k ? 'on' : ''}">${l} ${cnt(k)}</button>`).join('')}</span></div>
-    ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span></div>`).join('')}</section>`;
+    ${shut ? '' : list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span></div>`).join('')}</section>`;
 }
 // what to send the client: the design for design emails, the copy doc for plain text and SMS
 function clientLink(t) {
@@ -1946,11 +1984,16 @@ function clientLink(t) {
   const url = safeUrl(design ? t.figma_url : t.copy_doc_url);
   return url ? `<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener">${design ? 'Figma' : 'Copy doc'} ↗</a>` : '';
 }
-function clientPanel() {
+function clientPanel(shut) {
   if (!isAdmin()) return '';
   const list = withClient(); const n = list.length;
-  return `<section class="review-box"><div class="review-head"><span class="dot" style="--c:${esc(statusOf(CLIENT).color)}"></span><b>${n ? `${n} email${n > 1 ? 's' : ''} for client review` : 'Nothing waiting on a client'}</b><span>Send to the client, then mark approved</span></div>
-    ${list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>${clientLink(t)}<button class="btn small" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button></div>`).join('')}</section>`;
+  return `<section class="review-box"><div class="review-head">${secChev('client', shut)}<span class="dot" style="--c:${esc(statusOf(CLIENT).color)}"></span><b>${n ? `${n} email${n > 1 ? 's' : ''} for client review` : 'Nothing waiting on a client'}</b><span>Send to the client, then mark approved</span></div>
+    ${shut ? '' : list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>${clientLink(t)}<button class="btn small" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button></div>`).join('')}</section>`;
+}
+function mySections() {
+  if (!isAdmin()) return '';
+  const shut = closedMy(); const allShut = MY_KEYS.every((k) => shut.has(k));
+  return `<div class="sec-bar"><button class="btn small ghost" data-act="mySecAll">${allShut ? 'Expand all' : 'Collapse all'}</button></div>${schedulePanel(shut.has('sched'))}${reviewPanel(shut.has('review'))}${clientPanel(shut.has('client'))}`;
 }
 function pickTile(key) {
   if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
@@ -2007,7 +2050,7 @@ function renderMain() {
   paint(top, `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
     <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${withHero ? '' : filterBar(r.page !== 'brand')}`);
   // on the two home pages the greeting and filters scroll with the list
-  const head = withHero ? hero(r.page) + (r.page === 'mine' ? reviewPanel() + clientPanel() : '') + filterBar(true) : '';
+  const head = withHero ? hero(r.page) + (r.page === 'mine' ? mySections() : '') + filterBar(true) : '';
   if (S.f.status === 'archived' && !S.archivedLoaded) { paint(content, head + '<div class="empty">Loading archived tasks…</div>'); loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
   const list = visibleTasks();
   const showOlder = !S.olderDoneLoaded && S.f.status !== 'open' && S.f.status !== 'archived' && r.page !== 'today';
@@ -2095,13 +2138,13 @@ function linkSlot(url, field, label, icon, ph) {
       <button class="btn small primary" type="submit">Save</button><button class="btn small ghost" type="button" data-act="cancelLink">Cancel</button></form>`;
   }
   if (!url) return `<div class="main-slot"><button class="main-link missing" data-act="editLink" data-field-name="${field}">${icon}Add ${label} link</button></div>`;
-  return `<div class="main-slot"><a class="main-link" href="${esc(url)}" target="_blank" rel="noopener">${icon}${label === 'Figma' ? 'Figma design' : 'Copy doc'}<span>↗</span></a><button class="link-edit" data-act="editLink" data-field-name="${field}" title="Change the ${label} link" aria-label="Change the ${label} link">${ICON_PEN}Edit</button></div>`;
+  return `<div class="main-slot"><a class="main-link" href="${esc(url)}" target="_blank" rel="noopener">${icon}${label === 'Figma' ? 'Figma design' : label === 'Klaviyo' ? 'Klaviyo draft' : 'Copy doc'}<span>↗</span></a><button class="link-edit" data-act="editLink" data-field-name="${field}" title="Change the ${label} link" aria-label="Change the ${label} link">${ICON_PEN}Edit</button></div>`;
 }
 async function saveLink(field, value) {
   const id = S.route.task; const t = getTask(id); if (!t) return;
   const v = value.trim();
   if (!isUrlOrEmpty(v)) { toast('Links must start with https://', { error: true }); return; }
-  const old = field === 'figma_url' ? figmaLinkOf(t) : copyLinkOf(t);
+  const old = field === 'figma_url' ? figmaLinkOf(t) : field === 'copy_doc_url' ? copyLinkOf(t) : null;
   const patch = { [field]: v || null };
   // keep the description in step, so it never shows the old link
   const text = String(t.description || '');
@@ -2168,6 +2211,7 @@ function renderDrawer() {
       <div class="main-links">
         ${linkSlot(copyUrl, 'copy_doc_url', 'copy doc', ICON.lines, 'Paste the Google Doc link')}
         ${linkSlot(figmaUrl, 'figma_url', 'Figma', ICON.image, 'Paste the Figma link')}
+        ${isAdmin() && (t.klaviyo_url || ['upload_to_klaviyo', READY].includes(t.status)) ? linkSlot(t.klaviyo_url || '', 'klaviyo_url', 'Klaviyo', ICON.ext, 'Paste the Klaviyo link') : ''}
       </div>
 
       <div class="fields">
@@ -2525,6 +2569,9 @@ document.addEventListener('click', async (e) => {
       else if (act === 'newPerson') personModal(null);
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
       else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
+      else if (act === 'mySec') { const c = closedMy(); c.has(id) ? c.delete(id) : c.add(id); localStorage.setItem(MYSEC, JSON.stringify([...c])); render(); }
+      else if (act === 'mySecAll') { const c = closedMy(); localStorage.setItem(MYSEC, JSON.stringify(MY_KEYS.every((k) => c.has(k)) ? [] : MY_KEYS)); render(); }
+      else if (act === 'markScheduled') { const t0 = getTask(id); if (t0 && await updateTask(id, { status: 'complete', scheduled_at: new Date().toISOString(), sort_order: null })) toast('Marked as scheduled.', { undo: () => updateTask(id, { status: READY, scheduled_at: null, sort_order: t0.sort_order ?? null }) }); }
       else if (act === 'needsChanges') { const back = typeOf(S.tasks.get(id)?.type).needs_design ? 'design_needed' : 'copy_needed'; await setStatus(id, back); document.querySelector('#extras textarea')?.focus(); toast(`Back to ${statusOf(back).label}. Write what to change in the comments.`); }
       else if (act === 'copyName') { await navigator.clipboard.writeText((document.querySelector('.title-top')?.value || getTask(id)?.title || '').trim()); toast('Name copied.'); }
       else if (act === 'docMore') { S.docOpen = !S.docOpen; render(); }
@@ -2556,6 +2603,8 @@ document.addEventListener('click', async (e) => {
   if (qa) { if (S.qadd !== qa.dataset.qadd) S.qaddDraft = ''; S.qadd = qa.dataset.qadd; render(); document.querySelector('.qadd input[name=title]')?.focus(); return; }
   const cl = e.target.closest('[data-cal]');
   if (cl) { const n = +cl.dataset.cal; const m = S.cal || new Date(); S.cal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); return; }
+  const sbp = e.target.closest('[data-sbrand]');
+  if (sbp) { S.schedBrand = sbp.dataset.sbrand; localStorage.setItem('pm.schedBrand', S.schedBrand); render(); return; }
   const rg = e.target.closest('[data-rgroup]');
   if (rg) { S.reviewGroup = rg.dataset.rgroup; localStorage.setItem('pm.reviewGroup', S.reviewGroup); render(); return; }
   const dg = e.target.closest('[data-dash]');
