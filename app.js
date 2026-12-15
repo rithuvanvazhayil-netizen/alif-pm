@@ -1460,7 +1460,8 @@ document.addEventListener('click', async (e) => {
 
 // ---- copy needed (admin only): every email whose copy is still to be written, across all brands
 const cpS = () => (S.cp ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false });
-const cpAll = () => [...S.tasks.values()].filter((t) => t.status === COPY && !t.archived && !brandOf(t.brand_id)?.archived);
+const cpMain = (t) => { const b = brandOf(t.brand_id); return b && !b.archived && (b.brand_group || 'main') === 'main'; };   // LTV Lab brands get no copy from us
+const cpAll = () => [...S.tasks.values()].filter((t) => t.status === COPY && !t.archived && cpMain(t));
 const cpCount = () => cpAll().length;
 async function cpLoad() {
   S.cpSync = null;
@@ -1471,46 +1472,54 @@ const cpSynced = () => S.cpSync ? new Date(S.cpSync).toLocaleString(undefined, {
 const cpDay = (d) => d ? d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) : 'No date';
 const cpYmd = (d) => d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '';
 const cpType = (t) => t.type === 'plain_text' ? 'Plain text' : t.category === 'flow' ? 'Flow' : 'Campaign';
+const CP_TYPES = { campaign: ['Campaign', '#3e63dd'], flow: ['Flow', '#8e4ec6'], plain: ['Plain text', '#12a594'] };
+const cpKind = (t) => t.type === 'plain_text' ? 'plain' : t.category === 'flow' ? 'flow' : 'campaign';
+const cpTag = (k) => `<span class="cp-tag" style="--c:${CP_TYPES[k][1]}">${CP_TYPES[k][0]}</span>`;
 function cpRow(t, done) {
   const b = brandOf(t.brand_id); const due = dueDate(t); const send = sendDate(t); const t0 = dayStart(new Date());
   const n = due ? Math.round((due - t0) / 864e5) : null;
-  const left = done ? 'Approved ' + fmtDue(t.copy_approved_at) : n === null ? '' : n < 0 ? `${-n} day${n === -1 ? '' : 's'} overdue` : n === 0 ? 'Due today' : `${n} day${n === 1 ? '' : 's'} left`;
+  let chip = ['', 'No due date'];
+  if (done) chip = ['ok', 'Approved ' + fmtDue(t.copy_approved_at)];
+  else if (n !== null) chip = n < 0 ? ['late', `${-n} day${n === -1 ? '' : 's'} overdue`] : n === 0 ? ['today', 'Due today'] : n <= 7 ? ['soon', `${n} day${n === 1 ? '' : 's'} left`] : ['', `${n} days left`];
   const cmd = `/write-email-copy ${b?.name || ''} ${cpYmd(send)}`;
   return `<div class="cprow ${done ? 'isdone' : ''}" data-cp-open="${t.id}">
-    <div class="cp-main"><span class="cp-brand">${esc(b?.name || '')}</span><b class="cp-name">${esc(cleanTitle(t))}</b>
-      <span class="cp-tags"><span class="cp-tag">${cpType(t)}</span>${t.calendar_removed ? '<span class="cp-tag grey" title="This row is no longer in the calendar. Nothing was deleted.">Removed from calendar?</span>' : ''}</span></div>
-    <div class="cp-dates"><div><i>Copy due</i><b>${done ? '' : cpDay(due)}</b></div><div><i>Send date</i><b>${cpDay(send)}</b></div><div class="cp-left ${n !== null && n < 0 && !done ? 'late' : ''}"><i>${done ? 'Status' : 'Days left'}</i><b>${esc(left)}</b></div></div>
-    <div class="cp-acts"><button class="btn small primary" data-cp="cmd" data-cmd="${esc(cmd)}">Copy command</button>${t.calendar_url ? `<a class="btn small ghost" href="${esc(safeUrl(t.calendar_url))}" target="_blank" rel="noopener">Open calendar</a>` : ''}</div>
+    <div class="cp-logo">${brandLogo(b, 40)}</div>
+    <div class="cp-main"><b class="cp-name">${esc(cleanTitle(t))}</b>
+      <span class="cp-sub"><span class="cp-brand">${esc(b?.name || '')}</span>${cpTag(cpKind(t))}${t.calendar_removed ? '<span class="cp-tag grey" title="This row is no longer in the calendar. Nothing was deleted.">Removed from calendar?</span>' : ''}</span></div>
+    <div class="cp-dates">${done ? '' : `<div><i>Copy due</i><b>${cpDay(due)}</b></div>`}<div><i>Sends</i><b>${cpDay(send)}</b></div></div>
+    <span class="cp-chip ${chip[0]}">${esc(chip[1])}</span>
+    <div class="cp-acts"><button class="btn small primary" data-cp="cmd" data-cmd="${esc(cmd)}" title="${esc(cmd)}">Copy command</button>${t.calendar_url ? `<a class="btn small ghost" href="${esc(safeUrl(t.calendar_url))}" target="_blank" rel="noopener">Calendar ↗</a>` : ''}</div>
   </div>`;
 }
 function copyPage() {
   const c = cpS(); const t0 = dayStart(new Date()); const wk = addDays(t0, 7);
-  const bf = (t) => (!c.brands.size || c.brands.has(t.brand_id)) && (!c.type || (c.type === 'plain' ? t.type === 'plain_text' : t.type !== 'plain_text' && t.category === c.type));
+  const bf = (t) => (!c.brands.size || c.brands.has(t.brand_id)) && (!c.type || cpKind(t) === c.type);
   const cmp = (a, b) => ((dueDate(a)?.getTime() ?? 9e15) - (dueDate(b)?.getTime() ?? 9e15)) || ((sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15)) || ((a.category === 'flow') - (b.category === 'flow'));
   const open = cpAll().filter(bf).sort(cmp);
   const day = (t) => dueDate(t);
   const g = { overdue: open.filter((t) => day(t) && day(t) < t0), today: open.filter((t) => day(t) && +day(t) === +t0), week: open.filter((t) => day(t) && day(t) > t0 && day(t) <= wk) };
   g.later = open.filter((t) => !day(t) || day(t) > wk);
   const since = Date.now() - 7 * 864e5;
-  const doneL = [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= since && !brandOf(t.brand_id)?.archived).filter(bf)
+  const doneL = [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= since && cpMain(t)).filter(bf)
     .sort((a, b) => new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
-  const brands = S.brands.filter((b) => !b.archived).sort((a, b) => a.name.localeCompare(b.name));
-  const label = !c.brands.size ? 'All brands' : c.brands.size === 1 ? brandOf([...c.brands][0])?.name : c.brands.size + ' brands';
-  const stat = (k, n, l, cls) => `<div class="cp-stat ${cls}"><b>${n}</b><span>${l}</span></div>`;
-  const grp = (k, title, list, isDone) => { const o = c.open.has(k); return `<section class="cpgrp"><button class="cp-ghead" data-cp="grp" data-k="${k}"><span class="chev ${o ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o ? (list.length ? list.map((t) => cpRow(t, isDone)).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`; };
+  const brands = S.brands.filter((b) => !b.archived && (b.brand_group || 'main') === 'main').sort((a, b) => a.name.localeCompare(b.name));
+  const sel = [...c.brands].map((id) => brandOf(id)).filter(Boolean);
+  const trig = !sel.length ? '<span class="cp-all">All brands</span>' : `<span class="cp-stack">${sel.slice(0, 3).map((b) => brandLogo(b, 22)).join('')}</span><span>${sel.length === 1 ? esc(sel[0].name) : sel.length + ' brands'}</span>`;
+  const stat = (n, l, cls, k) => `<button class="cp-stat ${cls}" data-cp="jump" data-k="${k}"><b>${n}</b><span>${l}</span></button>`;
+  const grp = (k, title, list, cls, isDone) => { const o = c.open.has(k); return `<section class="cpgrp ${cls}" id="cpg-${k}"><button class="cp-ghead" data-cp="grp" data-k="${k}"><span class="cp-dot"></span><span class="chev ${o ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o ? (list.length ? list.map((t) => cpRow(t, isDone)).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`; };
+  const typeChip = (k, label, col) => `<button class="cp-fchip ${c.type === k ? 'on' : ''}" style="--c:${col}" data-cp="type" data-v="${k}">${label}</button>`;
   return `<div class="cpwrap">
-    <div class="cp-bar"><div class="cpick"><button class="btn ghost" data-cp="pick">${esc(label)} ▾</button>
-      ${c.pick ? `<div class="cp-pop"><input class="input" placeholder="Search brands" data-cp-q><label class="cp-opt"><input type="checkbox" data-cp-brand="" ${!c.brands.size ? 'checked' : ''}> All brands</label>
-        ${brands.map((b) => `<label class="cp-opt" data-nm="${esc(b.name.toLowerCase())}"><input type="checkbox" data-cp-brand="${b.id}" ${c.brands.has(b.id) ? 'checked' : ''}> ${esc(b.name)}</label>`).join('')}</div>` : ''}</div>
-      <select class="ghost-select ${c.type ? 'set' : ''}" data-cp-type><option value="">All types</option><option value="campaign" ${c.type === 'campaign' ? 'selected' : ''}>Campaign</option><option value="flow" ${c.type === 'flow' ? 'selected' : ''}>Flow</option><option value="plain" ${c.type === 'plain' ? 'selected' : ''}>Plain text</option></select></div>
-    <div class="cp-stats">${stat('o', g.overdue.length, 'Overdue', 'red')}${stat('t', g.today.length, 'Due today', '')}${stat('w', g.week.length, 'Next 7 days', '')}${stat('d', doneL.length, 'Done this week', 'ok')}</div>
-    ${grp('overdue', 'Overdue', g.overdue)}${grp('today', 'Due today', g.today)}${grp('week', 'Next 7 days', g.week)}${grp('later', 'Later', g.later)}${grp('done', 'Done (copy approved, last 7 days)', doneL, true)}
+    <div class="cp-bar"><div class="cpick"><button class="cp-trig ${sel.length ? 'set' : ''}" data-cp="pick">${trig}<span class="caret">▾</span></button>
+      ${c.pick ? `<div class="cp-pop"><input class="input" placeholder="Search brands" data-cp-q><label class="cp-opt"><input type="checkbox" data-cp-brand="" ${!c.brands.size ? 'checked' : ''}><span class="cp-all-ic">All</span> All brands</label>
+        ${brands.map((b) => `<label class="cp-opt" data-nm="${esc(b.name.toLowerCase())}"><input type="checkbox" data-cp-brand="${b.id}" ${c.brands.has(b.id) ? 'checked' : ''}>${brandLogo(b, 24)} ${esc(b.name)}</label>`).join('')}</div>` : ''}</div>
+      <div class="cp-filters">${typeChip('', 'All types', '#71717a')}${typeChip('campaign', 'Campaign', CP_TYPES.campaign[1])}${typeChip('flow', 'Flow', CP_TYPES.flow[1])}${typeChip('plain', 'Plain text', CP_TYPES.plain[1])}</div></div>
+    <div class="cp-stats">${stat(g.overdue.length, 'Overdue', 'red', 'overdue')}${stat(g.today.length, 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, 'Done this week', 'ok', 'done')}</div>
+    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
   </div>`;
 }
 document.addEventListener('change', (e) => {
   const t = e.target; if (!isAdmin() || S.route.page !== 'copy') return; const c = cpS();
-  if (t.matches?.('[data-cp-type]')) { c.type = t.value; render(); }
-  else if (t.matches?.('[data-cp-brand]')) { const id = t.dataset.cpBrand; if (!id) c.brands.clear(); else if (t.checked) c.brands.add(id); else c.brands.delete(id); render(); }
+  if (t.matches?.('[data-cp-brand]')) { const id = t.dataset.cpBrand; if (!id) c.brands.clear(); else if (t.checked) c.brands.add(id); else c.brands.delete(id); render(); }
 });
 document.addEventListener('input', (e) => { const t = e.target; if (t.matches?.('[data-cp-q]')) { const q = t.value.trim().toLowerCase(); document.querySelectorAll('.cp-opt[data-nm]').forEach((l) => { l.style.display = !q || l.dataset.nm.includes(q) ? '' : 'none'; }); } });
 document.addEventListener('click', async (e) => {
@@ -1523,6 +1532,8 @@ document.addEventListener('click', async (e) => {
   }
   const a = el.dataset.cp;
   if (a === 'pick') { c.pick = !c.pick; render(); }
+  else if (a === 'type') { c.type = el.dataset.v; render(); }
+  else if (a === 'jump') { const k = el.dataset.k; c.open.add(k); render(); document.getElementById('cpg-' + k)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   else if (a === 'grp') { const k = el.dataset.k; if (c.open.has(k)) c.open.delete(k); else c.open.add(k); render(); }
   else if (a === 'cmd') { try { await navigator.clipboard.writeText(el.dataset.cmd); toast('Copied: ' + el.dataset.cmd); } catch { toast('Could not copy', { error: true }); } }
 });

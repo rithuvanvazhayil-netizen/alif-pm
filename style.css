@@ -1268,3 +1268,44 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .cp-acts{flex-direction:column;align-items:stretch}
 .cp-acts .btn{justify-content:center;text-align:center;white-space:nowrap}
 @media(max-width:900px){.cprow{grid-template-columns:1fr}.cp-acts{flex-direction:row}}
+/* v67 Copy needed: premium look */
+.cp-bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:14px 0 18px}
+.cp-trig{display:flex;align-items:center;gap:10px;height:42px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:16px;font-weight:600;cursor:pointer}
+.cp-trig:hover{background:var(--hover)} .cp-trig.set{border-color:var(--text)}
+.cp-trig .caret{color:var(--muted);font-size:12px}
+.cp-stack{display:flex}.cp-stack .logo-tile{margin-left:-6px;box-shadow:0 0 0 2px var(--panel)}.cp-stack .logo-tile:first-child{margin-left:0}
+.cp-pop{width:300px;border-radius:14px;padding:12px}
+.cp-opt{gap:10px;font-weight:500}.cp-opt input{accent-color:var(--text)}
+.cp-all-ic{width:24px;height:24px;border-radius:7px;background:var(--soft);border:1px solid var(--line);font-size:10px;display:grid;place-items:center;color:var(--muted)}
+.cp-filters{display:flex;gap:8px;flex-wrap:wrap}
+.cp-fchip{height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:15px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px}
+.cp-fchip::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--c)}
+.cp-fchip:hover{background:var(--hover)}
+.cp-fchip.on{background:color-mix(in srgb,var(--c) 16%,var(--panel));border-color:var(--c)}
+.cp-stats{gap:14px;margin-bottom:26px}
+.cp-stat{text-align:left;cursor:pointer;position:relative;overflow:hidden;border-radius:16px;padding:18px 20px;border:1px solid var(--line);background:var(--panel);font:inherit}
+.cp-stat::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--a,var(--line))}
+.cp-stat.red{--a:#e5484d}.cp-stat.amber{--a:#f5a524}.cp-stat.blue{--a:#3e63dd}.cp-stat.ok{--a:#30a46c}
+.cp-stat b{font-size:38px;letter-spacing:-.02em}.cp-stat.amber b{color:#d98a00}.cp-stat.blue b{color:#3e63dd}
+.cp-stat:hover{background:var(--hover)}
+.cp-ghead{font-size:17px;padding:12px 4px;gap:10px}
+.cp-dot{width:10px;height:10px;border-radius:50%;background:var(--a,#8a8f98)}
+.cpgrp.red{--a:#e5484d}.cpgrp.amber{--a:#f5a524}.cpgrp.blue{--a:#3e63dd}.cpgrp.grey{--a:#8a8f98}.cpgrp.ok{--a:#30a46c}
+.cp-ghead em{background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:14px}
+.cprow{display:grid;grid-template-columns:44px minmax(260px,1fr) auto auto auto;gap:16px;align-items:center;border-radius:16px;padding:14px 18px;margin-bottom:10px;transition:background .12s,box-shadow .12s}
+.cprow:hover{box-shadow:0 4px 18px rgba(0,0,0,.08)}
+.cp-logo .logo-tile{border-radius:11px}
+.cp-name{font-size:16px;font-weight:600;line-height:1.35;word-break:break-word}
+.cp-sub{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px}
+.cp-brand{font-size:14px;color:var(--muted);font-weight:600}
+.cp-tag{font-size:12.5px;font-weight:600;padding:2px 10px;border-radius:999px;color:color-mix(in srgb,var(--c,#71717a) 78%,var(--text));background:color-mix(in srgb,var(--c,#71717a) 14%,transparent);border:1px solid color-mix(in srgb,var(--c,#71717a) 30%,transparent)}
+.cp-tag.grey{--c:#71717a}
+.cp-dates{display:flex;gap:20px}
+.cp-chip{font-size:14px;font-weight:700;padding:5px 12px;border-radius:999px;white-space:nowrap;background:var(--soft);border:1px solid var(--line);color:var(--muted)}
+.cp-chip.late{background:rgba(229,72,77,.12);border-color:rgba(229,72,77,.35);color:#e5484d}
+.cp-chip.today{background:rgba(245,165,36,.14);border-color:rgba(245,165,36,.4);color:#c47f00}
+.cp-chip.soon{background:rgba(62,99,221,.12);border-color:rgba(62,99,221,.3);color:#3e63dd}
+.cp-chip.ok{background:rgba(48,164,108,.12);border-color:rgba(48,164,108,.3);color:#30a46c}
+.cp-acts{flex-direction:row}
+@media(max-width:1100px){.cprow{grid-template-columns:44px 1fr}.cp-dates,.cp-chip,.cp-acts{grid-column:2}}
+[data-theme="dark"] .cp-chip.today{color:#f5b942}[data-theme="dark"] .cp-chip.late{color:#ff8b8f}[data-theme="dark"] .cp-chip.soon{color:#8da4ff}[data-theme="dark"] .cp-chip.ok{color:#5fd49b}
