@@ -1228,3 +1228,4 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 [data-theme="dark"] .perf .ppick input#pf-pick { color: var(--text); background: var(--panel); }
 [data-theme="dark"] .perf .ptable tbody tr:nth-child(even) { background: rgba(255,255,255,.03); }
 .perf .ptable.roomy td, .perf .ptable.roomy th { padding: 0 12px; } .perf .ptable.roomy .pname { max-width: 300px; min-width: 220px; } .perf .ptable.roomy td.n, .perf .ptable.roomy th.n { white-space: nowrap; }
+.perf .ptable.roomy td, .perf .ptable.roomy th { padding: 0 9px; font-size: 15px; } .perf .ptable.roomy .pname { max-width: 230px; min-width: 190px; } .perf .ptable.roomy th button { font-size: 14px; }
