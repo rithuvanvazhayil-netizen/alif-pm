@@ -1118,7 +1118,7 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .ptable .n { text-align: right; } .ptable .pname { white-space: normal; min-width: 220px; max-width: 420px; } .ptable .pbad { color: #d23b30; font-weight: 650; }
 
 /* v55: calm light look. Warm paper background, soft cards, roomy spacing. Dark mode stays as it was. */
-:root, [data-theme="light"] {
+[data-theme="light"] {
   --bg: #fbfaf8; --panel: #ffffff; --soft: #f6f4f0; --hover: #f0ede7; --line: #ece8e1; --line2: #dcd7cd;
   --text: #1f1d1a; --muted: #77716a; --faint: #a8a299; --accent: #4f46e5; --accent-soft: #eeeafc;
   --sb-bg: #f4f2ed; --sb-line: transparent; --sb-text: #4a463f; --sb-on: #ffffff; --sb-on-text: #1f1d1a; --sb-hover: #ebe8e1;
