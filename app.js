@@ -1369,7 +1369,7 @@ function perfPage() {
   const att = perfAttention(flags);
   const delivered = (rows) => { const b = pWavg(rows, 'bounce_rate'); return b == null ? null : 1 - b; };
   const del = delivered(m.camps); const pdel = delivered(m.pcamps); const spam = pWavg(m.camps, 'spam_rate'); const pspam = pWavg(m.pcamps, 'spam_rate'); const bnc = pWavg(m.camps, 'bounce_rate'); const pbnc = pWavg(m.pcamps, 'bounce_rate');
-  const forms = (m.D.forms || []).filter((f) => /live/i.test(f.status || '')).sort((a, b) => (b.submits || 0) - (a.submits || 0));
+  const live = (m.D.forms || []).filter((f) => /live/i.test(f.status || '')); const forms = (live.some((f) => f.viewed > 0) ? live.filter((f) => f.viewed > 0) : live).sort((a, b) => (b.submits || 0) - (a.submits || 0));
   const tabs = [['camps', `Campaigns (${m.camps.length})`], ['flows', `Flows (${m.flows.length})`], ['attn', `Needs attention (${att.length})`]]; const tab = S.perfTab;
   const attnHtml = att.map((a) => { const open = S.perfOpen.has('a:' + a.rule); return `<div class="pattn"><div class="pa-main"><b>${esc(a.title)}</b><p><span class="pa-do">What to do:</span> ${esc(a.todo)}</p>
       ${a.items.length ? `<button class="btn small ghost" data-pf="toggleFlow" data-id="${esc('a:' + a.rule)}">${open ? 'Hide' : 'Show'} the ${a.items.length} email${a.items.length > 1 ? 's' : ''}</button>${open ? `<ul>${a.items.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}` : ''}</div></div>`; }).join('') || '<div class="muted-note">Nothing needs attention. Nice.</div>';
