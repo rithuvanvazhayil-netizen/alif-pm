@@ -1499,7 +1499,7 @@ const wkWho = () => (isAdmin() ? S.route.id : S.me.id) || S.me.id;
 const wkMine = (t) => t.assignees?.includes(wkWho()) && !t.archived && !brandOf(t.brand_id)?.archived;
 const wkStart = () => { const d = dayStart(new Date()); return addDays(d, -((d.getDay() + 6) % 7)); };   // this Monday 00:00: the Done counter restarts here every week
 async function wkLoad() {
-  const k = +wkStart(); if (S.wkAct?.k === k && Date.now() - S.wkAct.at < 60000) return;
+  const k = Math.max(+wkStart(), +new Date('2026-12-17T09:50:24Z')); if (S.wkAct?.k === k && Date.now() - S.wkAct.at < 60000) return;
   const { data } = await sb.from('activity').select('task_id,detail,created_at').eq('kind', 'status').gte('created_at', new Date(k).toISOString()).limit(5000);
   const m = new Map(); for (const a of data || []) if (a.detail?.from === 'design_needed' && a.detail?.to !== 'design_needed') m.set(a.task_id, a.created_at);
   S.wkAct = { k, at: Date.now(), m }; scheduleRender();
