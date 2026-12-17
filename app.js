@@ -42,6 +42,8 @@ const pname = (id) => person(id)?.name || 'Someone';
 const cname = (c) => (c.author ? pname(c.author) : c.author_name || 'Someone');   // comments copied from Trello carry their own name
 const initials = (n) => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 const isAdmin = () => S.me?.role === 'admin' && S.me?.active;
+// Designers never receive other designers' tasks, so no counts or names of their work can show anywhere.
+const mineOnly = (t) => isAdmin() || !t.assignees?.length || t.assignees.includes(S.me?.id);
 const PRIORITIES = [['urgent', 'Urgent', '#e5484d'], ['high', 'High', '#f5a524'], ['normal', 'Normal', '#3e63dd'], ['low', 'Low', '#8a8f98']];
 const prioOf = (k) => PRIORITIES.find((p) => p[0] === k);
 const fmtDue = (iso) => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
@@ -205,7 +207,7 @@ async function loadAll() {
       .in('status', done).gte('completed_at', since).order('id')) : [],
   ]);
   const m = new Map();
-  for (const t of [...open, ...recent]) m.set(t.id, t);
+  for (const t of [...open, ...recent]) if (mineOnly(t)) m.set(t.id, t);
   if (S.olderDoneLoaded) for (const [id, t] of S.tasks) if (!m.has(id) && isDone(t)) m.set(id, t);
   for (const [id, patch] of S.dirty) { const t = m.get(id); if (t) m.set(id, { ...t, ...patch }); }  // unsaved local edits win
   S.tasks = m;
@@ -577,6 +579,7 @@ function subscribe() {
         for (const [k, v] of Object.entries(p.new)) if (v !== undefined) row[k] = v;
         if (S.dirty.has(row.id)) Object.assign(row, S.dirty.get(row.id));
         if (row.archived) { S.tasks.delete(row.id); if (S.archivedLoaded) S.archived.set(row.id, row); }
+        else if (!mineOnly(row)) { S.tasks.delete(row.id); }
         else { S.archived.delete(row.id); S.tasks.set(row.id, row); }
       }
       scheduleRender();
@@ -1494,6 +1497,13 @@ function cpRow(t, done) {
 const WK_LATER = ['internal_review', 'design_completed', 'client_review', 'upload_to_klaviyo', 'ready_to_schedule', 'complete'];
 const wkWho = () => (isAdmin() ? S.route.id : S.me.id) || S.me.id;
 const wkMine = (t) => t.assignees?.includes(wkWho()) && !t.archived && !brandOf(t.brand_id)?.archived;
+const wkStart = () => { const d = dayStart(new Date()); return addDays(d, -((d.getDay() + 6) % 7)); };   // this Monday 00:00: the Done counter restarts here every week
+async function wkLoad() {
+  const k = +wkStart(); if (S.wkAct?.k === k && Date.now() - S.wkAct.at < 60000) return;
+  const { data } = await sb.from('activity').select('task_id,detail,created_at').eq('kind', 'status').gte('created_at', new Date(k).toISOString()).limit(5000);
+  const m = new Map(); for (const a of data || []) if (a.detail?.from === 'design_needed' && a.detail?.to !== 'design_needed') m.set(a.task_id, a.created_at);
+  S.wkAct = { k, at: Date.now(), m }; scheduleRender();
+}
 const wkOpen = () => [...S.tasks.values()].filter((t) => wkMine(t) && t.status === 'design_needed');
 const wkCount = (uid) => [...S.tasks.values()].filter((t) => t.assignees?.includes(uid) && !t.archived && !brandOf(t.brand_id)?.archived && t.status === 'design_needed').length;
 function wkRow(t, done) {
@@ -1520,9 +1530,9 @@ function copyPage(work) {
   const g = { overdue: open.filter((t) => day(t) && day(t) < t0), today: open.filter((t) => day(t) && +day(t) === +t0), week: open.filter((t) => day(t) && day(t) > t0 && day(t) <= wk) };
   g.later = open.filter((t) => !day(t) || day(t) > wk);
   const since = Date.now() - 7 * 864e5;
-  const doneL = (work ? [...S.tasks.values()].filter((t) => wkMine(t) && WK_LATER.includes(t.status) && new Date(t.updated_at) >= since)
+  const doneL = (work ? [...S.tasks.values()].filter((t) => wkMine(t) && S.wkAct?.m.has(t.id))
     : [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= since && cpMain(t))).filter(bf)
-    .sort((a, b) => work ? new Date(b.updated_at) - new Date(a.updated_at) : new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
+    .sort((a, b) => work ? new Date(S.wkAct?.m.get(b.id)) - new Date(S.wkAct?.m.get(a.id)) : new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
   const mineIds = work ? new Set([...open, ...doneL].map((t) => t.brand_id)) : null;
   const brands = S.brands.filter((b) => !b.archived && (work ? mineIds.has(b.id) || c.brands.has(b.id) : (b.brand_group || 'main') === 'main')).sort((a, b) => a.name.localeCompare(b.name));
   const sel = [...c.brands].map((id) => brandOf(id)).filter(Boolean);
@@ -1536,7 +1546,7 @@ function copyPage(work) {
         ${brands.map((b) => `<label class="cp-opt" data-nm="${esc(b.name.toLowerCase())}"><input type="checkbox" data-cp-brand="${b.id}" ${c.brands.has(b.id) ? 'checked' : ''}>${brandLogo(b, 24)} ${esc(b.name)}</label>`).join('')}</div>` : ''}</div>
       <div class="cp-filters">${typeChip('', 'All types', '#71717a')}${typeChip('campaign', 'Campaign', CP_TYPES.campaign[1])}${typeChip('flow', 'Flow', CP_TYPES.flow[1])}${typeChip('plain', 'Plain text', CP_TYPES.plain[1])}</div></div>
     <div class="cp-stats">${stat(g.overdue.length, 'Overdue', 'red', 'overdue')}${stat(g.today.length, 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, 'Done this week', 'ok', 'done')}</div>
-    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', work ? 'Done · finished in the last 7 days' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
+    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
   </div>`;
 }
 document.addEventListener('change', (e) => {
@@ -1554,6 +1564,7 @@ document.addEventListener('click', async (e) => {
   }
   const a = el.dataset.cp;
   if (a === 'pick') { c.pick = !c.pick; render(); }
+  else if (a === 'link') { const u = location.origin + location.pathname + '#/work'; navigator.clipboard?.writeText(u); toast('Link copied. It opens the designer\'s own dashboard after sign-in.'); }
   else if (a === 'type') { c.type = el.dataset.v; render(); }
   else if (a === 'jump') { const k = el.dataset.k; c.open.add(k); render(); document.getElementById('cpg-' + k)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   else if (a === 'grp') { const k = el.dataset.k; if (c.open.has(k)) c.open.delete(k); else c.open.add(k); render(); }
@@ -2421,8 +2432,8 @@ function renderMain() {
     const who = wkWho(); const p = S.profiles.find((x) => x.id === who);
     if (!isAdmin() && r.id && r.id !== S.me.id) { go('#/work'); return; }   // a designer only ever sees their own dashboard
     if (isAdmin() && !r.id) { const first = S.profiles.find((x) => x.active && x.role !== 'admin'); if (first) { go('#/work/' + first.id); return; } }
-    paint(top, `<div class="topbar">${menu}<h2>${esc(isAdmin() ? (p?.name || 'Designer') + "'s dashboard" : 'My dashboard')}</h2><span class="spacer"></span><span class="cp-sync">${isAdmin() ? 'Only you and ' + esc(p?.name || 'them') + ' can see this' : 'Only you and your admin can see this'}</span></div>`);
-    paint(content, copyPage(true)); return;
+    paint(top, `<div class="topbar">${menu}<h2>${esc(isAdmin() ? (p?.name || 'Designer') + "'s dashboard" : 'My dashboard')}</h2><span class="spacer"></span>${isAdmin() ? `<button class="btn small primary" data-cp="link" title="Send this to ${esc(p?.name || 'them')}: it opens their own dashboard after they sign in">Copy link for ${esc(p?.name || 'designer')}</button>` : ''}<span class="cp-sync">${isAdmin() ? 'Only you and ' + esc(p?.name || 'them') + ' can see this' : 'Only you and your admin can see this'}</span></div>`);
+    wkLoad(); paint(content, copyPage(true)); return;
   }
   if (r.page === 'copy') {
     if (!isAdmin()) { go('#/mine'); return; }
