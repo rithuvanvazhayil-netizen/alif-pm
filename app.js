@@ -2320,7 +2320,7 @@ function renderSide() {
     <nav id="topnav">
       ${navOrder([
         ['today', nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)],
-        ['mine', nav('#/mine', isAdmin() && (toReview().length + withClient().length + toSchedule().length) ? `My tasks${toReview().length + withClient().length ? ` <i class="review-badge" title="Emails to review or send to a client">${toReview().length + withClient().length}</i>` : ''}` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)],
+        ['mine', nav('#/mine', isAdmin() && (toReview().length + toSchedule().length) ? `My tasks${toReview().length ? ` <i class="review-badge" title="Emails to review or send to a client">${toReview().length}</i>` : ''}` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)],
         ['work', !isAdmin() ? nav('#/work', 'My dashboard', wkCount(S.me.id) || '', r.page === 'work', NAV_IC.dashboard) : ''],
         ['client', isAdmin() ? nav('#/client', 'Client review', withClient().length || '', r.page === 'client', NAV_IC.soon) : ''],
         ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
@@ -2398,7 +2398,7 @@ function hero(page) {
 const QTZ = 'Asia/Qatar';
 const MYSEC = 'pm.mysec';
 const closedMy = () => { try { return new Set(JSON.parse(localStorage.getItem(MYSEC) || '[]')); } catch { return new Set(); } };
-const MY_KEYS = ['sched', 'review', 'client'];
+const MY_KEYS = ['review'];
 const secChev = (key, shut) => `<button class="sec-chev" data-act="mySec" data-id="${key}" aria-expanded="${!shut}" aria-label="${shut ? 'Expand' : 'Collapse'} this section" title="${shut ? 'Expand' : 'Collapse'}"><span class="chev ${shut ? 'shut' : ''}">▾</span></button>`;
 const toSchedule = () => [...S.tasks.values()].filter((t) => t.status === READY && !t.archived && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
@@ -2452,7 +2452,7 @@ function clientPanel(shut) {
 function mySections() {
   if (!isAdmin()) return '';
   const shut = closedMy(); const allShut = MY_KEYS.every((k) => shut.has(k));
-  return `<div class="sec-bar"><button class="btn small ghost" data-act="mySecAll">${allShut ? 'Expand all' : 'Collapse all'}</button></div>${reviewPanel(shut.has('review'))}${clientPanel(shut.has('client'))}`;
+  return `<div class="sec-bar"><button class="btn small ghost" data-act="mySecAll">${allShut ? 'Expand all' : 'Collapse all'}</button></div>${reviewPanel(shut.has('review'))}`;
 }
 function pickTile(key) {
   if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
