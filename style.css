@@ -1309,3 +1309,26 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .cp-acts{flex-direction:row}
 @media(max-width:1100px){.cprow{grid-template-columns:44px 1fr}.cp-dates,.cp-chip,.cp-acts{grid-column:2}}
 [data-theme="dark"] .cp-chip.today{color:#f5b942}[data-theme="dark"] .cp-chip.late{color:#ff8b8f}[data-theme="dark"] .cp-chip.soon{color:#8da4ff}[data-theme="dark"] .cp-chip.ok{color:#5fd49b}
+/* v68: clearer toggles, sidebar drag, personal overview, calmer review rows */
+.chev,.group-head .chev,.nav-label .chev,.sec-chev .chev{display:inline-grid;place-items:center;width:20px;height:20px;font-size:12px;line-height:1;border-radius:6px;background:var(--soft);border:1px solid var(--line);color:var(--text);transition:transform .15s}
+.nav-label .chev{width:18px;height:18px;font-size:11px}
+.chev.shut,.group.closed .chev{transform:rotate(-90deg);background:var(--text);color:var(--bg);border-color:var(--text)}
+.sec-chev{padding:2px}
+[data-theme="dark"] .chev{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)}
+[data-theme="dark"] .chev.shut,[data-theme="dark"] .group.closed .chev{background:#e8e8ea;color:#18181b;border-color:#e8e8ea}
+#topnav [data-nk]{cursor:grab;position:relative}
+#topnav [data-nk].dragging{opacity:.4}
+#topnav .dropbefore::before,#topnav .dropafter::after{content:"";position:absolute;left:8px;right:8px;height:2px;border-radius:2px;background:#3e63dd}
+#topnav .dropbefore::before{top:-1px}#topnav .dropafter::after{bottom:-1px}
+.cprow.prf{grid-template-columns:36px minmax(220px,1fr) auto auto auto;padding:10px 16px;margin-bottom:8px;cursor:pointer}
+.cprow.prf .cp-logo{display:grid;place-items:center}
+.cprow.prf .pcheck{position:static;opacity:1}
+.cprow.prf.isdone .cp-name{color:var(--faint);text-decoration:line-through}
+.cprow.prf .cp-chip:empty{display:none}
+.review-box{border-radius:16px;margin-bottom:20px}
+.review-head{padding:16px 20px;font-size:16px}
+.review-row{padding:13px 20px;font-size:15px;gap:14px}
+.review-row .rb{width:170px;font-size:14px;font-weight:600}
+.review-row .rw{font-size:14px;font-weight:600}
+.review-row:hover{background:var(--hover)}
+.review-box .logo-tile{width:26px!important;height:26px!important;border-radius:8px}

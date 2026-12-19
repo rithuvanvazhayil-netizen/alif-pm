@@ -23,7 +23,7 @@ const S = {
   perf: null, perfBrand: null, perfRange: { key: '30' }, perfSearch: '', perfTab: 'camps', perfCols: false, perfOpen: new Set(), perfBusy: '', perfSettings: false, perfSort: { camps: { key: 'send_time', dir: -1 } },
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
-  mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'board', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
+  mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'focus', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
 };
@@ -336,8 +336,20 @@ function personalCalendar() {
     ${weeks.map((d) => { const k = ymd(d); return `<div class="cday ${k === ymd(new Date()) ? 'today' : ''} ${d.getMonth() !== m0.getMonth() ? 'out' : ''}" data-drop-date="${k}"><div class="cnum"><span>${d.getDate()}</span></div>
       ${list.filter((t) => t.due_date === k).map((t) => `<div class="cchip ${pLate(t) ? 'is-late' : ''} ${t.done ? 'pdone' : ''}" data-drag="${t.id}" data-act="popen" data-id="${t.id}" title="${esc(t.title)}"><span>${esc(t.title)}</span></div>`).join('')}</div>`; }).join('')}</div>`;
 }
+function personalFocus() {
+  const t0 = ymd(new Date()); const wk = ymd(addDays(dayStart(new Date()), 7)); const o = (S.pfo ||= new Set(['overdue', 'today', 'week', 'later', 'none']));
+  const all = pshown(); const open = all.filter((t) => !t.done).sort((a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || prioRank(a.priority) - prioRank(b.priority));
+  const sinceW = ymd(addDays(dayStart(new Date()), -((new Date().getDay() + 6) % 7)));
+  const g = { overdue: open.filter((t) => t.due_date && t.due_date < t0), today: open.filter((t) => t.due_date === t0), week: open.filter((t) => t.due_date > t0 && t.due_date <= wk), later: open.filter((t) => t.due_date > wk), none: open.filter((t) => !t.due_date), done: all.filter((t) => t.done && String(t.done_at || '').slice(0, 10) >= sinceW) };
+  const row = (t) => `<div class="cprow prf ${t.done ? 'isdone' : ''}" data-act="popen" data-id="${t.id}"><div class="cp-logo">${pcheck(t)}</div><div class="cp-main"><b class="cp-name">${esc(t.title)}</b><span class="cp-sub">${prioTag(t)}${t.notes ? '<span class="cp-brand">Has details</span>' : ''}</span></div><div class="cp-dates">${t.due_date ? `<div><i>Due</i><b>${esc(dueText(t))}</b></div>` : ''}</div><span class="cp-chip ${t.done ? 'ok' : pLate(t) ? 'late' : t.due_date === t0 ? 'today' : ''}">${t.done ? 'Done' : pLate(t) ? 'Overdue' : t.due_date === t0 ? 'Today' : t.due_date ? '' : 'No date'}</span><span class="cp-acts">${plinkBtn(t)}</span></div>`;
+  const stat = (n, l, cls, k) => `<button class="cp-stat ${cls}" data-act="pfjump" data-id="${k}"><b>${n}</b><span>${l}</span></button>`;
+  const grp = (k, title, list, cls) => `<section class="cpgrp ${cls}" id="pfg-${k}"><button class="cp-ghead" data-act="pfgrp" data-id="${k}"><span class="cp-dot"></span><span class="chev ${o.has(k) ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o.has(k) ? (list.length ? list.map(row).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`;
+  return `<div class="cpwrap"><div class="cp-stats">${stat(g.overdue.length, 'Overdue', 'red', 'overdue')}${stat(g.today.length, 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(g.done.length, 'Done this week', 'ok', 'done')}</div>
+    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('none', 'No due date', g.none, 'grey')}${grp('done', 'Done this week', g.done, 'ok')}<div style="margin-top:12px">${qaddP('todo')}</div></div>`;
+}
 function personalMain() {
   if (S.ptab === 'archived') return personalList();
+  if (S.pmode === 'focus') return personalFocus();
   return S.pmode === 'list' ? personalList() : S.pmode === 'calendar' ? personalCalendar() : personalBoard();
 }
 function personalToolbar(kit) {
@@ -348,7 +360,7 @@ function personalToolbar(kit) {
   return `<div class="toolbar">${tabs}<span class="sep"></span>
     <label class="search">${ICON.search}<input placeholder="Search" data-pq="1" data-keep="psearch" value="${esc(S.pq)}"></label>
     <span class="tabs">${tab('active', 'Active')}${tab('archived', 'Archived')}</span><span style="flex:1"></span>
-    ${S.ptab === 'archived' ? '' : `<span class="tabs">${['board', 'list', 'calendar'].map((v) => `<button data-act="pmode" data-id="${v}" class="${S.pmode === v ? 'on' : ''}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</span>`}</div>`;
+    ${S.ptab === 'archived' ? '' : `<span class="tabs">${['focus', 'board', 'list', 'calendar'].map((v) => `<button data-act="pmode" data-id="${v}" class="${S.pmode === v ? 'on' : ''}">${v === 'focus' ? 'Overview' : v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</span>`}</div>`;
 }
 function pmenu(btn, key) {
   document.querySelector('.popover')?.remove();
@@ -510,6 +522,8 @@ async function pact(act, id, el) {
   else if (act === 'popen') go('#/personal/t/' + id);
   else if (act === 'pnew') personalModal();
   else if (act === 'pview') { S.plinks = false; S.padd = null; S.psel.clear(); go(id ? '#/personal/' + id : '#/personal'); }
+  else if (act === 'pfgrp') { const o = (S.pfo ||= new Set()); o.has(id) ? o.delete(id) : o.add(id); render(); }
+  else if (act === 'pfjump') { (S.pfo ||= new Set()).add(id); render(); document.getElementById('pfg-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   else if (act === 'pmode') { S.pmode = id; localStorage.setItem('pm.pmode', id); S.psel.clear(); render(); }
   else if (act === 'ptab') { S.ptab = id; S.psel.clear(); S.padd = null; render(); }
   else if (act === 'padd') { S.padd = id; S.pdraft = ''; render(); document.querySelector('form[data-pform] input')?.focus(); }
@@ -677,7 +691,7 @@ function parseRoute() {
   const [path, task] = raw.split('/t/');
   const home = isAdmin() ? 'today' : 'mine';   // designers land on their own tasks
   const [page, id] = (path || home).split('/');
-  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'performance', 'copy', 'work', 'personal'];
+  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'performance', 'copy', 'work', 'sched', 'personal'];
   S.route = { page: pages.includes(page) ? page : home, id: id || null, task: task || null };
 }
 const basePath = () => '#/' + S.route.page + (S.route.id ? '/' + S.route.id : '');
@@ -1462,7 +1476,7 @@ document.addEventListener('click', async (e) => {
 });
 
 // ---- copy needed (admin only): every email whose copy is still to be written, across all brands
-const cpS = () => S.route.page === 'work' ? (S.wk ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : (S.cp ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false });
+const cpS = () => S.route.page === 'sched' ? (S.sc ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'work' ? (S.wk ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : (S.cp ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false });
 const cpMain = (t) => { const b = brandOf(t.brand_id); return b && !b.archived && (b.brand_group || 'main') === 'main'; };   // LTV Lab brands get no copy from us
 const cpAll = () => [...S.tasks.values()].filter((t) => t.status === COPY && !t.archived && cpMain(t));
 const cpCount = () => cpAll().length;
@@ -1501,8 +1515,8 @@ const wkStart = () => { const d = dayStart(new Date()); return addDays(d, -((d.g
 async function wkLoad() {
   const k = Math.max(+wkStart(), +new Date('2026-12-17T09:50:24Z')); if (S.wkAct?.k === k && Date.now() - S.wkAct.at < 60000) return;
   const { data } = await sb.from('activity').select('task_id,detail,created_at').eq('kind', 'status').gte('created_at', new Date(k).toISOString()).limit(5000);
-  const m = new Map(); for (const a of data || []) if (a.detail?.from === 'design_needed' && a.detail?.to !== 'design_needed') m.set(a.task_id, a.created_at);
-  S.wkAct = { k, at: Date.now(), m }; scheduleRender();
+  const m = new Map(); const m2 = new Map(); for (const a of data || []) { if (a.detail?.from === 'design_needed' && a.detail?.to !== 'design_needed') m.set(a.task_id, a.created_at); if (a.detail?.from === READY && a.detail?.to !== READY) m2.set(a.task_id, a.created_at); }
+  S.wkAct = { k, at: Date.now(), m, m2 }; scheduleRender();
 }
 const wkOpen = () => [...S.tasks.values()].filter((t) => wkMine(t) && t.status === 'design_needed');
 const wkCount = (uid) => [...S.tasks.values()].filter((t) => t.assignees?.includes(uid) && !t.archived && !brandOf(t.brand_id)?.archived && t.status === 'design_needed').length;
@@ -1521,41 +1535,54 @@ function wkRow(t, done) {
     <div class="cp-acts">${fig ? `<a class="btn small primary" href="${esc(safeUrl(fig))}" target="_blank" rel="noopener">Figma ↗</a>` : ''}${t.copy_doc_url ? `<a class="btn small ghost" href="${esc(safeUrl(t.copy_doc_url))}" target="_blank" rel="noopener">Copy doc ↗</a>` : ''}</div>
   </div>`;
 }
-function copyPage(work) {
+function scRow(t, done) {
+  const b = brandOf(t.brand_id); const u = schedUrgency(t); const kl = safeUrl(t.klaviyo_url);
+  const chip = done ? ['ok', 'Scheduled'] : [u.cls === 'late' ? (u.label === 'Overdue' ? 'late' : 'today') : u.cls === 'soon' ? 'soon' : '', u.label];
+  return `<div class="cprow ${done ? 'isdone' : ''}" data-cp-open="${t.id}">
+    <div class="cp-logo">${brandLogo(b, 40)}</div>
+    <div class="cp-main"><b class="cp-name">${esc(cleanTitle(t))}</b><span class="cp-sub"><span class="cp-brand">${esc(b?.name || '')}</span>${cpTag(cpKind(t))}</span></div>
+    <div class="cp-dates"><div><i>Sends</i><b>${esc(schedSend(t) || 'No date')}</b></div></div>
+    <span class="cp-chip ${chip[0]}">${esc(chip[1])}</span>
+    <div class="cp-acts">${kl ? `<a class="btn small primary" href="${esc(kl)}" target="_blank" rel="noopener">Klaviyo ↗</a>` : ''}</div>
+  </div>`;
+}
+function copyPage(mode) {
+  const work = mode === 'work', sched = mode === 'sched';
   const c = cpS(); const t0 = dayStart(new Date()); const wk = addDays(t0, 7);
   const bf = (t) => (!c.brands.size || c.brands.has(t.brand_id)) && (!c.type || cpKind(t) === c.type);
   const cmp = (a, b) => ((dueDate(a)?.getTime() ?? 9e15) - (dueDate(b)?.getTime() ?? 9e15)) || ((sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15)) || ((a.category === 'flow') - (b.category === 'flow'));
-  const open = (work ? wkOpen() : cpAll()).filter(bf).sort(cmp);
-  const day = (t) => dueDate(t);
+  const open = (work ? wkOpen() : sched ? toSchedule() : cpAll()).filter(bf).sort(sched ? (a, b) => (sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15) : cmp);
+  const day = (t) => (sched ? (sendDate(t) ? dayStart(sendDate(t)) : null) : dueDate(t));
   const g = { overdue: open.filter((t) => day(t) && day(t) < t0), today: open.filter((t) => day(t) && +day(t) === +t0), week: open.filter((t) => day(t) && day(t) > t0 && day(t) <= wk) };
   g.later = open.filter((t) => !day(t) || day(t) > wk);
   const since = Date.now() - 7 * 864e5;
   const doneL = (work ? [...S.tasks.values()].filter((t) => wkMine(t) && S.wkAct?.m.has(t.id))
+    : sched ? [...S.tasks.values()].filter((t) => !t.archived && S.wkAct?.m2?.has(t.id))
     : [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= since && cpMain(t))).filter(bf)
-    .sort((a, b) => work ? new Date(S.wkAct?.m.get(b.id)) - new Date(S.wkAct?.m.get(a.id)) : new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
-  const mineIds = work ? new Set([...open, ...doneL].map((t) => t.brand_id)) : null;
-  const brands = S.brands.filter((b) => !b.archived && (work ? mineIds.has(b.id) || c.brands.has(b.id) : (b.brand_group || 'main') === 'main')).sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => sched ? new Date(S.wkAct?.m2.get(b.id)) - new Date(S.wkAct?.m2.get(a.id)) : work ? new Date(S.wkAct?.m.get(b.id)) - new Date(S.wkAct?.m.get(a.id)) : new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
+  const mineIds = (work || sched) ? new Set([...open, ...doneL].map((t) => t.brand_id)) : null;
+  const brands = S.brands.filter((b) => !b.archived && ((work || sched) ? mineIds.has(b.id) || c.brands.has(b.id) : (b.brand_group || 'main') === 'main')).sort((a, b) => a.name.localeCompare(b.name));
   const sel = [...c.brands].map((id) => brandOf(id)).filter(Boolean);
   const trig = !sel.length ? '<span class="cp-all">All brands</span>' : `<span class="cp-stack">${sel.slice(0, 3).map((b) => brandLogo(b, 22)).join('')}</span><span>${sel.length === 1 ? esc(sel[0].name) : sel.length + ' brands'}</span>`;
   const stat = (n, l, cls, k) => `<button class="cp-stat ${cls}" data-cp="jump" data-k="${k}"><b>${n}</b><span>${l}</span></button>`;
-  const grp = (k, title, list, cls, isDone) => { const o = c.open.has(k); return `<section class="cpgrp ${cls}" id="cpg-${k}"><button class="cp-ghead" data-cp="grp" data-k="${k}"><span class="cp-dot"></span><span class="chev ${o ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o ? (list.length ? list.map((t) => (work ? wkRow : cpRow)(t, isDone)).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`; };
+  const grp = (k, title, list, cls, isDone) => { const o = c.open.has(k); return `<section class="cpgrp ${cls}" id="cpg-${k}"><button class="cp-ghead" data-cp="grp" data-k="${k}"><span class="cp-dot"></span><span class="chev ${o ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o ? (list.length ? list.map((t) => (sched ? scRow : work ? wkRow : cpRow)(t, isDone)).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`; };
   const typeChip = (k, label, col) => `<button class="cp-fchip ${c.type === k ? 'on' : ''}" style="--c:${col}" data-cp="type" data-v="${k}">${label}</button>`;
   return `<div class="cpwrap">
     <div class="cp-bar"><div class="cpick"><button class="cp-trig ${sel.length ? 'set' : ''}" data-cp="pick">${trig}<span class="caret">▾</span></button>
       ${c.pick ? `<div class="cp-pop"><input class="input" placeholder="Search brands" data-cp-q><label class="cp-opt"><input type="checkbox" data-cp-brand="" ${!c.brands.size ? 'checked' : ''}><span class="cp-all-ic">All</span> All brands</label>
         ${brands.map((b) => `<label class="cp-opt" data-nm="${esc(b.name.toLowerCase())}"><input type="checkbox" data-cp-brand="${b.id}" ${c.brands.has(b.id) ? 'checked' : ''}>${brandLogo(b, 24)} ${esc(b.name)}</label>`).join('')}</div>` : ''}</div>
       <div class="cp-filters">${typeChip('', 'All types', '#71717a')}${typeChip('campaign', 'Campaign', CP_TYPES.campaign[1])}${typeChip('flow', 'Flow', CP_TYPES.flow[1])}${typeChip('plain', 'Plain text', CP_TYPES.plain[1])}</div></div>
-    <div class="cp-stats">${stat(g.overdue.length, 'Overdue', 'red', 'overdue')}${stat(g.today.length, 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, 'Done this week', 'ok', 'done')}</div>
-    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
+    <div class="cp-stats">${stat(g.overdue.length, sched ? 'Past send date' : 'Overdue', 'red', 'overdue')}${stat(g.today.length, sched ? 'Send today' : 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, 'Done this week', 'ok', 'done')}</div>
+    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', sched ? 'Done · scheduled this week' : work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
   </div>`;
 }
 document.addEventListener('change', (e) => {
-  const t = e.target; if (!['copy', 'work'].includes(S.route.page)) return; const c = cpS();
+  const t = e.target; if (!['copy', 'work', 'sched'].includes(S.route.page)) return; const c = cpS();
   if (t.matches?.('[data-cp-brand]')) { const id = t.dataset.cpBrand; if (!id) c.brands.clear(); else if (t.checked) c.brands.add(id); else c.brands.delete(id); render(); }
 });
 document.addEventListener('input', (e) => { const t = e.target; if (t.matches?.('[data-cp-q]')) { const q = t.value.trim().toLowerCase(); document.querySelectorAll('.cp-opt[data-nm]').forEach((l) => { l.style.display = !q || l.dataset.nm.includes(q) ? '' : 'none'; }); } });
 document.addEventListener('click', async (e) => {
-  if (!['copy', 'work'].includes(S.route.page)) return; const c = cpS();
+  if (!['copy', 'work', 'sched'].includes(S.route.page)) return; const c = cpS();
   const el = e.target.closest('[data-cp]');
   if (!el) {
     if (c.pick && !e.target.closest('.cpick')) { c.pick = false; render(); return; }
@@ -2241,6 +2268,19 @@ async function moveToDate(id, date) {
   if (await updateTask(id, patch)) toast(`${cleanTitle(t).slice(0, 40)} → ${fmtDay(new Date(date + 'T12:00'))}`, { undo: () => updateTask(id, old) });
 }
 
+const navOrder = (items) => {
+  const saved = JSON.parse(localStorage.getItem('pm.navorder') || '[]');
+  const rank = (k) => { const i = saved.indexOf(k); return i < 0 ? 999 : i; };
+  return items.filter(([, h]) => h).map(([k, h], i) => [k, h, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[2] - b[2])
+    .map(([k, h]) => h.replace('<div class="nav-row', `<div draggable="true" data-nk="${k}" class="nav-row`)).join('');
+};
+document.addEventListener('dragstart', (e) => { const r = e.target.closest?.('#topnav [data-nk]'); if (!r) return; S.navDrag = r.dataset.nk; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', S.navDrag); r.classList.add('dragging'); });
+document.addEventListener('dragover', (e) => { if (!S.navDrag) return; const r = e.target.closest?.('#topnav [data-nk]'); if (!r) return; e.preventDefault(); document.querySelectorAll('#topnav .dropbefore,#topnav .dropafter').forEach((x) => x.classList.remove('dropbefore', 'dropafter')); const b = r.getBoundingClientRect(); r.classList.add(e.clientY < b.top + b.height / 2 ? 'dropbefore' : 'dropafter'); });
+document.addEventListener('drop', (e) => { if (!S.navDrag) return; const r = e.target.closest?.('#topnav [data-nk]'); if (!r) return; e.preventDefault();
+  const keys = [...document.querySelectorAll('#topnav [data-nk]')].map((x) => x.dataset.nk).filter((k) => k !== S.navDrag);
+  const i = keys.indexOf(r.dataset.nk) + (r.classList.contains('dropafter') ? 1 : 0); keys.splice(i, 0, S.navDrag);
+  localStorage.setItem('pm.navorder', JSON.stringify(keys)); S.navDrag = null; renderSide(); });
+document.addEventListener('dragend', () => { S.navDrag = null; document.querySelectorAll('#topnav .dragging,.dropbefore,.dropafter').forEach((x) => x.classList.remove('dragging', 'dropbefore', 'dropafter')); });
 function renderSide() {
   const r = S.route; const uid = S.me.id;
   const open = [...S.tasks.values()].filter((t) => t.status !== COPY && !isDone(t) && !brandOf(t.brand_id)?.archived);
@@ -2263,13 +2303,16 @@ function renderSide() {
   paint(document.getElementById('side'), `
     <div class="side-head"><span class="logo"><img src="logo.png" alt=""></span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Jump to (⌘K)">⌘K</button></div>
     <div class="side-scroll">
-    <nav>
-      ${nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)}
-      ${nav('#/mine', isAdmin() && (toReview().length + withClient().length + toSchedule().length) ? `My tasks${toSchedule().length ? ` <i class="review-badge sched-badge" title="Emails to schedule">${toSchedule().length}</i>` : ''}${toReview().length + withClient().length ? ` <i class="review-badge" title="Emails to review or send to a client">${toReview().length + withClient().length}</i>` : ''}` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)}
-      ${!isAdmin() ? nav('#/work', 'My dashboard', wkCount(S.me.id) || '', r.page === 'work', NAV_IC.dashboard) : ''}
-      ${isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''}
-      ${nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)}
-      ${S.mine ? nav('#/personal', 'Personal', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : ''}
+    <nav id="topnav">
+      ${navOrder([
+        ['today', nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)],
+        ['mine', nav('#/mine', isAdmin() && (toReview().length + withClient().length + toSchedule().length) ? `My tasks${toReview().length + withClient().length ? ` <i class="review-badge" title="Emails to review or send to a client">${toReview().length + withClient().length}</i>` : ''}` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)],
+        ['work', !isAdmin() ? nav('#/work', 'My dashboard', wkCount(S.me.id) || '', r.page === 'work', NAV_IC.dashboard) : ''],
+        ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
+        ['sched', isAdmin() ? nav('#/sched', 'Emails to schedule', toSchedule().length || '', r.page === 'sched', NAV_IC.soon) : ''],
+        ['all', nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)],
+        ['personal', S.mine ? nav('#/personal', 'Personal', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : '']
+      ])}
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
@@ -2326,7 +2369,7 @@ function hero(page) {
     <div class="hero-chip"><i></i>${esc(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }))}</div>
     <h1>${esc((S.me.name || '').trim().split(/\s+/)[0] || 'Hello')},<br><em>${line}</em></h1>
     <div class="stats">
-      ${personal && isAdmin() ? (() => { const q = toSchedule(); const hot = q.filter((t) => schedUrgency(t).n).length; return tile(null, 'To schedule', q.length, hot ? `${hot} due by tomorrow` : 'Uploaded, not scheduled', hot ? 'bad' : ''); })() : ''}
+      
       ${personal ? tile('', 'My tasks', open.length, 'Assigned to you') : ''}
       ${tile('overdue', 'Overdue', late, 'Past due date', 'bad')}
       ${tile('today', 'Today', today, 'Sends today', 'warn')}
@@ -2394,7 +2437,7 @@ function clientPanel(shut) {
 function mySections() {
   if (!isAdmin()) return '';
   const shut = closedMy(); const allShut = MY_KEYS.every((k) => shut.has(k));
-  return `<div class="sec-bar"><button class="btn small ghost" data-act="mySecAll">${allShut ? 'Expand all' : 'Collapse all'}</button></div>${schedulePanel(shut.has('sched'))}${reviewPanel(shut.has('review'))}${clientPanel(shut.has('client'))}`;
+  return `<div class="sec-bar"><button class="btn small ghost" data-act="mySecAll">${allShut ? 'Expand all' : 'Collapse all'}</button></div>${reviewPanel(shut.has('review'))}${clientPanel(shut.has('client'))}`;
 }
 function pickTile(key) {
   if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
@@ -2428,12 +2471,17 @@ function renderMain() {
     paint(top, `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newBrand">Add brand</button>' : ''}</div>`);
     paint(content, brandsPage()); return;
   }
+  if (r.page === 'sched') {
+    if (!isAdmin()) { go('#/mine'); return; }
+    paint(top, `<div class="topbar">${menu}<h2>Emails to schedule</h2><span class="spacer"></span><span class="cp-sync">Uploaded to Klaviyo, waiting for you to schedule</span></div>`);
+    wkLoad(); paint(content, copyPage('sched')); return;
+  }
   if (r.page === 'work') {
     const who = wkWho(); const p = S.profiles.find((x) => x.id === who);
     if (!isAdmin() && r.id && r.id !== S.me.id) { go('#/work'); return; }   // a designer only ever sees their own dashboard
     if (isAdmin() && !r.id) { const first = S.profiles.find((x) => x.active && x.role !== 'admin'); if (first) { go('#/work/' + first.id); return; } }
     paint(top, `<div class="topbar">${menu}<h2>${esc(isAdmin() ? (p?.name || 'Designer') + "'s dashboard" : 'My dashboard')}</h2><span class="spacer"></span>${isAdmin() ? `<button class="btn small primary" data-cp="link" title="Send this to ${esc(p?.name || 'them')}: it opens their own dashboard after they sign in">Copy link for ${esc(p?.name || 'designer')}</button>` : ''}<span class="cp-sync">${isAdmin() ? 'Only you and ' + esc(p?.name || 'them') + ' can see this' : 'Only you and your admin can see this'}</span></div>`);
-    wkLoad(); paint(content, copyPage(true)); return;
+    wkLoad(); paint(content, copyPage('work')); return;
   }
   if (r.page === 'copy') {
     if (!isAdmin()) { go('#/mine'); return; }
