@@ -405,14 +405,14 @@ function personalModal() {
 // the task view, laid out like a brand task: details on the left, comments on the right
 function renderPersonalDrawer(el) {
   const t = pget(S.route.task);
-  if (!t) { paint(el, `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb">Personal</span><button class="btn small ghost" data-act="closeTask">Close</button></div><div class="drawer-body"><p class="empty">This task no longer exists.</p></div></div>`); el.dataset.task = S.route.task; return; }
+  if (!t) { paint(el, `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb">Personal Tasks</span><button class="btn small ghost" data-act="closeTask">Close</button></div><div class="drawer-body"><p class="empty">This task no longer exists.</p></div></div>`); el.dataset.task = S.route.task; return; }
   if (el.dataset.task !== t.id) { const fresh = !el.dataset.task; el.innerHTML = ''; el._html = null; el.dataset.task = t.id; el.className = fresh ? 'opening' : ''; S.editDesc = false; if (fresh) setTimeout(() => { el.className = ''; }, 450); }
   const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`;
   const links = urlsIn(t.notes).slice(0, 4);
   const st = PCOLS.find((c) => c[0] === pstatus(t));
   paint(el, `<div class="drawer-bg" data-act="closeTask"></div>
   <div class="drawer" role="dialog" aria-label="Task">
-    <div class="drawer-head"><span class="crumb"><a href="#/personal">Personal</a><span class="saved" id="psaved"></span></span>
+    <div class="drawer-head"><span class="crumb"><a href="#/personal">Personal Tasks</a><span class="saved" id="psaved"></span></span>
       <button class="btn small link-main" data-act="pcopy" data-id="${t.id}">${ICON_LINK}Copy link</button>
       <button class="btn small ghost" data-act="pdup" data-id="${t.id}">Duplicate</button>
       <button class="btn small ${t.archived ? '' : 'ghost'}" data-act="${t.archived ? 'prestore' : 'parch'}" data-id="${t.id}">${t.archived ? 'Restore' : 'Archive'}</button>
@@ -2311,7 +2311,7 @@ function renderSide() {
         ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
         ['sched', isAdmin() ? nav('#/sched', 'Emails to schedule', toSchedule().length || '', r.page === 'sched', NAV_IC.soon) : ''],
         ['all', nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)],
-        ['personal', S.mine ? nav('#/personal', 'Personal', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : '']
+        ['personal', S.mine ? nav('#/personal', 'Personal Tasks', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : '']
       ])}
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
@@ -2459,7 +2459,7 @@ function renderMain() {
   if (r.page === 'personal') {
     if (!S.mine) { go('#/mine'); return; }
     const kit = r.id === 'toolkit';
-    paint(top, `<div class="topbar">${menu}<h2>Personal</h2><span class="spacer"></span>
+    paint(top, `<div class="topbar">${menu}<h2>Personal Tasks</h2><span class="spacer"></span>
       ${kit ? `<button class="btn" data-act="klinks">${S.plinks ? 'Done' : 'Edit links'}</button>` : '<button class="btn primary" data-act="pnew">New task</button>'}</div>
       <div class="subline"><span class="badge">Only you</span></div>${personalToolbar(kit)}`);
     paint(content, kit ? toolkit() : personalMain());
