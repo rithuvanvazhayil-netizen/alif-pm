@@ -19,7 +19,6 @@ const S = {
   f: { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' },
   dirty: new Map(), tools: [], archived: new Map(), archivedLoaded: false, sel: new Set(), qadd: null, cal: null,
   reviewGroup: localStorage.getItem('pm.reviewGroup') ?? '',
-  schedBrand: localStorage.getItem('pm.schedBrand') ?? '',
   perf: null, perfBrand: null, perfRange: { key: '30' }, perfSearch: '', perfTab: 'camps', perfCols: false, perfOpen: new Set(), perfBusy: '', perfSettings: false, perfSort: { camps: { key: 'send_time', dir: -1 } },
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
@@ -43,7 +42,7 @@ const cname = (c) => (c.author ? pname(c.author) : c.author_name || 'Someone'); 
 const initials = (n) => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 const isAdmin = () => S.me?.role === 'admin' && S.me?.active;
 // Designers never receive other designers' tasks, so no counts or names of their work can show anywhere.
-const mineOnly = (t) => isAdmin() || !t.assignees?.length || t.assignees.includes(S.me?.id);
+const mineOnly = (t) => isAdmin() || (t.status !== COPY && (!t.assignees?.length || t.assignees.includes(S.me?.id)));
 const PRIORITIES = [['urgent', 'Urgent', '#e5484d'], ['high', 'High', '#f5a524'], ['normal', 'Normal', '#3e63dd'], ['low', 'Low', '#8a8f98']];
 const prioOf = (k) => PRIORITIES.find((p) => p[0] === k);
 const fmtDue = (iso) => { if (!iso) return ''; const d = new Date(iso); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
@@ -78,6 +77,8 @@ function needsApproval(task, status) {
 const approvalMsg = (task) => task.status === CLIENT ? 'Only your admin moves it on after the client approves.' : `Move it to ${statusOf(gateKey(task)).label}. Your admin approves it from there.`;
 function blockedMove(task, status) {
   if (!flowFor(task).some((s) => s.key === status)) {
+    if (status === COPY) return 'Copy needed tasks come from the campaign calendar, so nothing is moved there by hand.';
+    if (status === READY) return 'Ready to schedule is only for main brand campaigns.';
     if (status === CLIENT) return 'Client review is only for brands whose client approves emails.';
     return status === REVIEW && typeOf(task.type).needs_design ? 'Internal review is only for LTV Lab brands.' : `${typeOf(task.type).label} tasks skip design, so they can't go to ${statusOf(status).label}.`;
   }
@@ -133,6 +134,7 @@ function ago(iso) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`; if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
   return new Date(iso).toLocaleDateString();
 }
+const needsNow = (t) => { if (isDone(t)) return false; const d = sendDate(t); return isLate(t) || (!!d && d < addDays(dayStart(new Date()), 2)); };
 const pad = (n) => String(n).padStart(2, '0');
 function toInputs(t) {
   const d = sendDate(t); if (!d) return { date: '', time: '' };
@@ -184,6 +186,19 @@ async function loadMe() {
 
 async function loadAll() {
   const since = new Date(Date.now() - DONE_WINDOW_DAYS * 864e5).toISOString();
+  // everything is asked for at once; the finished steps are remembered from last time so the tasks need not wait for them
+  let guess = null; try { guess = JSON.parse(localStorage.getItem('pm.doneKeys') || 'null'); } catch { /* ignore */ }
+  const getTasks = (done) => Promise.all([
+    fetchAll(() => {
+      let q = sb.from('tasks').select('*').eq('archived', false).order('id');
+      if (done.length) q = q.not('status', 'in', `(${done.join(',')})`);
+      return q;
+    }),
+    done.length ? fetchAll(() => sb.from('tasks').select('*').eq('archived', false)
+      .in('status', done).gte('completed_at', since).order('id')) : [],
+  ]);
+  const early = Array.isArray(guess) && guess.length ? getTasks(guess) : null; early?.catch(() => {});
+  const personal = loadPersonal();
   const [st, ty, pr, br] = await Promise.all([
     sb.from('statuses').select('*').order('position'),
     sb.from('task_types').select('*').order('position'),
@@ -195,17 +210,10 @@ async function loadAll() {
   S.statuses = st.data; S.types = ty.data; S.profiles = pr.data; S.brands = br.data;
   // the client approves plain text and SMS too, so Client review is not a design-only step
   S.statuses = S.statuses.map((x) => (x.key === CLIENT ? { ...x, design_only: false } : x));
-  await loadPersonal();
-  const done = [...doneKeys()];
-  const [open, recent] = await Promise.all([
-    fetchAll(() => {
-      let q = sb.from('tasks').select('*').eq('archived', false).order('id');
-      if (done.length) q = q.not('status', 'in', `(${done.join(',')})`);
-      return q;
-    }),
-    done.length ? fetchAll(() => sb.from('tasks').select('*').eq('archived', false)
-      .in('status', done).gte('completed_at', since).order('id')) : [],
-  ]);
+  const done = [...doneKeys()]; const same = early && done.length === guess.length && done.every((k) => guess.includes(k));
+  if (!same) localStorage.setItem('pm.doneKeys', JSON.stringify(done));
+  const [open, recent] = await (same ? early : getTasks(done));
+  await personal;
   const m = new Map();
   for (const t of [...open, ...recent]) if (mineOnly(t)) m.set(t.id, t);
   if (S.olderDoneLoaded) for (const [id, t] of S.tasks) if (!m.has(id) && isDone(t)) m.set(id, t);
@@ -218,10 +226,9 @@ async function loadAll() {
 // Same features as the brand boards: board, list, calendar, task view, comments, archive, duplicate, links, bulk actions.
 async function loadPersonal() {
   try {
-    const a = await sb.from('personal_access').select('user_id');
+    const [a, t, l] = await Promise.all([sb.from('personal_access').select('user_id'), sb.from('personal_tasks').select('*').order('created_at'), sb.from('personal_links').select('*').order('position').order('name')]);
     S.mine = !a.error && (a.data || []).length > 0;
     if (!S.mine) { S.mineList = []; S.myLinks = []; return; }
-    const [t, l] = await Promise.all([sb.from('personal_tasks').select('*').order('created_at'), sb.from('personal_links').select('*').order('position').order('name')]);
     if (!t.error) S.mineList = t.data || [];
     if (!l.error) S.myLinks = l.data || [];
   } catch { S.mine = false; S.mineList = []; S.myLinks = []; }
@@ -340,7 +347,7 @@ function personalFocus() {
   const t0 = ymd(new Date()); const wk = ymd(addDays(dayStart(new Date()), 7)); const o = (S.pfo ||= new Set(['overdue', 'today', 'week', 'later', 'none']));
   const all = pshown(); const open = all.filter((t) => !t.done).sort((a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || prioRank(a.priority) - prioRank(b.priority));
   const sinceW = ymd(addDays(dayStart(new Date()), -((new Date().getDay() + 6) % 7)));
-  const g = { overdue: open.filter((t) => t.due_date && t.due_date < t0), today: open.filter((t) => t.due_date === t0), week: open.filter((t) => t.due_date > t0 && t.due_date <= wk), later: open.filter((t) => t.due_date > wk), none: open.filter((t) => !t.due_date), done: all.filter((t) => t.done && String(t.done_at || '').slice(0, 10) >= sinceW) };
+  const g = { overdue: open.filter((t) => t.due_date && t.due_date < t0), today: open.filter((t) => t.due_date === t0), week: open.filter((t) => t.due_date > t0 && t.due_date <= wk), later: open.filter((t) => t.due_date > wk), none: open.filter((t) => !t.due_date), done: all.filter((t) => t.done && t.done_at && ymd(new Date(t.done_at)) >= sinceW) };
   const row = (t) => `<div class="cprow prf ${t.done ? 'isdone' : ''}" data-act="popen" data-id="${t.id}"><div class="cp-logo">${pcheck(t)}</div><div class="cp-main"><b class="cp-name">${esc(t.title)}</b><span class="cp-sub">${prioTag(t)}${t.notes ? '<span class="cp-brand">Has details</span>' : ''}</span></div><div class="cp-dates">${t.due_date ? `<div><i>Due</i><b>${esc(dueText(t))}</b></div>` : ''}</div><span class="cp-chip ${t.done ? 'ok' : pLate(t) ? 'late' : t.due_date === t0 ? 'today' : ''}">${t.done ? 'Done' : pLate(t) ? 'Overdue' : t.due_date === t0 ? 'Today' : t.due_date ? '' : 'No date'}</span><span class="cp-acts">${plinkBtn(t)}</span></div>`;
   const stat = (n, l, cls, k) => `<button class="cp-stat ${cls}" data-act="pfjump" data-id="${k}"><b>${n}</b><span>${l}</span></button>`;
   const grp = (k, title, list, cls) => `<section class="cpgrp ${cls}" id="pfg-${k}"><button class="cp-ghead" data-act="pfgrp" data-id="${k}"><span class="cp-dot"></span><span class="chev ${o.has(k) ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o.has(k) ? (list.length ? list.map(row).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`;
@@ -414,9 +421,9 @@ function renderPersonalDrawer(el) {
   <div class="drawer" role="dialog" aria-label="Task">
     <div class="drawer-head"><span class="crumb"><a href="#/personal">Personal Tasks</a><span class="saved" id="psaved"></span></span>
       <button class="btn small link-main" data-act="pcopy" data-id="${t.id}">${ICON_LINK}Copy link</button>
-      <button class="btn small ghost" data-act="pdup" data-id="${t.id}">Duplicate</button>
-      <button class="btn small ${t.archived ? '' : 'ghost'}" data-act="${t.archived ? 'prestore' : 'parch'}" data-id="${t.id}">${t.archived ? 'Restore' : 'Archive'}</button>
-      <button class="btn small ghost danger" data-act="pdel" data-id="${t.id}">Delete</button>
+      <button class="btn small ghost x-more" data-act="taskMore" aria-label="More options" title="More options">⋯</button><button class="btn small ghost xm" data-act="pdup" data-id="${t.id}">Duplicate</button>
+      <button class="btn small xm ${t.archived ? '' : 'ghost'}" data-act="${t.archived ? 'prestore' : 'parch'}" data-id="${t.id}">${t.archived ? 'Restore' : 'Archive'}</button>
+      <button class="btn small ghost danger xm" data-act="pdel" data-id="${t.id}">Delete</button>
       <button class="btn small ghost x-close" data-act="closeTask" aria-label="Close" title="Close">✕</button></div>
     <div class="drawer-cols">
     <div class="drawer-body t-main">
@@ -577,7 +584,7 @@ async function loadCommentCounts() {
 async function loadOlderDone() {
   const done = S.statuses.filter((s) => s.is_done).map((s) => s.key);
   const rows = await fetchAll(() => sb.from('tasks').select('*').eq('archived', false).in('status', done).order('id'));
-  for (const t of rows) S.tasks.set(t.id, t);
+  for (const t of rows) if (mineOnly(t)) S.tasks.set(t.id, t);
   S.olderDoneLoaded = true;
 }
 
@@ -592,9 +599,10 @@ function subscribe() {
         const row = { ...prev };
         for (const [k, v] of Object.entries(p.new)) if (v !== undefined) row[k] = v;
         if (S.dirty.has(row.id)) Object.assign(row, S.dirty.get(row.id));
-        if (row.archived) { S.tasks.delete(row.id); if (S.archivedLoaded) S.archived.set(row.id, row); }
-        else if (!mineOnly(row)) { S.tasks.delete(row.id); }
-        else { S.archived.delete(row.id); S.tasks.set(row.id, row); }
+        if (!mineOnly(row)) { S.tasks.delete(row.id); S.archived.delete(row.id); }
+        else if (row.archived) { S.tasks.delete(row.id); if (S.archivedLoaded) S.archived.set(row.id, row); }
+        if (p.old && S.wkAct && prev.status && prev.status !== row.status) S.wkAct.at = 0;   // a step changed: recount Done this week
+        if (mineOnly(row) && !row.archived) { S.archived.delete(row.id); S.tasks.set(row.id, row); }
       }
       scheduleRender();
       if (S.route.task && (p.new?.id === S.route.task || p.old?.id === S.route.task)) loadTaskExtras(S.route.task);
@@ -670,19 +678,23 @@ async function updateTask(id, patch, opts = {}) {
   if (S.dirty.has(id)) { const d = S.dirty.get(id); for (const k of Object.keys(patch)) delete d[k]; if (!Object.keys(d).length) S.dirty.delete(id); }
   const now = getTask(id); const row = { ...data };
   if (now) for (const k of Object.keys(row)) if (newer(k)) row[k] = now[k];
-  if (row.archived) { S.tasks.delete(id); S.archived.set(id, row); } else { S.archived.delete(id); S.tasks.set(id, row); }
+  if (!mineOnly(row)) { S.tasks.delete(id); S.archived.delete(id); if (S.route.task === id) closeTask(); }
+  else if (row.archived) { S.tasks.delete(id); S.archived.set(id, row); } else { S.archived.delete(id); S.tasks.set(id, row); }
+  if ('status' in patch && S.wkAct) S.wkAct.at = 0;
   setSaved();
   if (!opts.noRender) scheduleRender();
   return true;
 }
 
-async function setStatus(id, status) {
-  const t = getTask(id); if (!t || t.status === status) return;
-  const why = blockedMove(t, status); if (why) { toast(why, { error: true }); return; }
+async function setStatus(id, status, opts = {}) {
+  const t = getTask(id); if (!t || t.status === status) return false;
+  const why = opts.force ? '' : blockedMove(t, status); if (why) { toast(why, { error: true }); return false; }
   const prev = t.status; const prevOrder = t.sort_order ?? null;
   if (await updateTask(id, { status, sort_order: null })) {
     toast(`${cleanTitle(t).slice(0, 48)} → ${statusOf(status).label}`, { undo: () => updateTask(id, { status: prev, sort_order: prevOrder }) });
+    return true;
   }
+  return false;
 }
 
 // ---------------------------------------------------------------- routing
@@ -704,6 +716,7 @@ function taskLink(id) {
 }
 const brandLink = (id) => `${location.origin}${location.pathname}#/brand/${id}`;
 const copyTaskLink = (id) => copyLink(taskLink(id));
+async function copyText(text, msg) { try { await navigator.clipboard.writeText(text); toast(msg); } catch { prompt('Copy this:', text); } }
 async function copyLink(url) {
   try { await navigator.clipboard.writeText(url); toast('Link copied. Paste it anywhere.'); }
   catch { prompt('Copy this link:', url); }
@@ -717,7 +730,7 @@ function onRoute() {
   parseRoute();
   if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.psel.clear(); S.qadd = null; resetFilters(); }
   document.querySelector('.popover')?.remove();
-  document.getElementById('side')?.classList.remove('open'); document.body.classList.remove('side-open');
+  closeSide();
   if (S.route.task !== lastTask) { pflush(); S.pcomments = []; S.pcdraft = ''; S.comments = []; S.activity = []; S.cdraft = ''; S.cfiles = []; S.editComment = null; document.querySelector('.popover')?.remove(); if (S.route.task) loadTaskExtras(S.route.task); }
   lastTask = S.route.task;
   render();
@@ -736,7 +749,7 @@ function visibleTasks() {
   else if (f.brand) list = list.filter((t) => t.brand_id === f.brand);
   else if (f.bgroup) list = list.filter((t) => brandOf(t.brand_id)?.brand_group === f.bgroup);
   if (r.page === 'mine') list = list.filter((t) => t.assignees.includes(uid));
-  if (r.page === 'today') list = list.filter((t) => { const d = sendDate(t); return !isDone(t) && d && d < after; });
+  if (r.page === 'today') list = list.filter(needsNow);
   if (f.status === 'open' || r.page === 'today') list = list.filter((t) => !isDone(t));
   else if (f.status !== 'all' && !arch) list = list.filter((t) => t.status === f.status);
   if (f.type) list = list.filter((t) => (f.type.startsWith('k:') ? t.category === f.type.slice(2) : t.type === f.type));
@@ -745,8 +758,8 @@ function visibleTasks() {
   if (f.when) list = list.filter((t) => {
     const d = sendDate(t);
     if (f.when === 'none') return !d;
-    if (!d) return false;
     if (f.when === 'overdue') return isLate(t);
+    if (!d) return false;
     if (f.when === 'today') return d >= today0 && d < tom0;
     if (f.when === 'tomorrow') return d >= tom0 && d < after;
     if (f.when === 'week') return d >= today0 && d < week;
@@ -838,7 +851,7 @@ let renderQueued = false;
 function scheduleRender() { if (!renderQueued) { renderQueued = true; requestAnimationFrame(() => { renderQueued = false; render(); }); } }
 
 // Redraw a part of the screen only when it actually changed, and keep the scroll position inside it.
-const SCROLLERS = '.side-scroll, .hbars, .cday, .preview';
+const SCROLLERS = '.cp-pop, .side-scroll, .hbars, .cday, .preview';
 function paint(el, html) {
   if (!el || el._html === html) return false;
   const kept = [...el.querySelectorAll(SCROLLERS)].map((x) => x.scrollTop);
@@ -865,10 +878,11 @@ function render() {
   if (!document.querySelector('.shell')) {
     $app.innerHTML = `<div class="shell"><aside class="side" id="side"></aside>
       <section class="main"><div id="offline" class="offline" hidden>You are offline. Changes will not save until you reconnect.</div>
-      <div id="top"></div><div class="content" id="content"></div></section></div><div id="drawer"></div><div id="modal"></div><div id="bulk"></div><div class="side-scrim" data-act="menu"></div>`;
+      <div id="top"></div><div class="content" id="content"></div></section></div><div id="drawer"></div><div id="modal"></div><div id="bulk"></div><div class="side-scrim" data-act="menu"></div><nav class="tabbar" id="tabbar" aria-label="Main"></nav>`;
   }
   document.getElementById('offline').hidden = !S.offline;
   renderSide();
+  renderTabbar();
   renderMain();
   bulkBar();
   renderDrawer();
@@ -1166,6 +1180,7 @@ function applyTheme() {
   const pref = localStorage.getItem('pm.theme') || 'light';
   const dark = pref === 'dark' || (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#111113' : '#fbfaf8');
 }
 applyTheme();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
@@ -1193,6 +1208,7 @@ const NAV_IC = {
   tool: svg('<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>'),
 };
 const toolIcon = (t) => /review desk/i.test(t.name) ? NAV_IC.desk : /design check/i.test(t.name) ? NAV_IC.check : /extract|image/i.test(t.name) ? NAV_IC.images : /font/i.test(t.name) ? NAV_IC.font : NAV_IC.tool;
+const closeSide = () => { document.getElementById('side')?.classList.remove('open'); document.body.classList.remove('side-open'); };
 const ICON_GRID = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>';
 
 // ---- performance (admin only; numbers come from the database, never straight from Klaviyo; no AI calls)
@@ -1513,11 +1529,22 @@ const wkWho = () => (isAdmin() ? S.route.id : S.me.id) || S.me.id;
 const wkMine = (t) => t.assignees?.includes(wkWho()) && !t.archived && !brandOf(t.brand_id)?.archived;
 const wkStart = () => { const d = dayStart(new Date()); return addDays(d, -((d.getDay() + 6) % 7)); };   // this Monday 00:00: the Done counter restarts here every week
 async function wkLoad() {
-  const k = Math.max(+wkStart(), +new Date('2026-12-17T09:50:24Z')); if (S.wkAct?.k === k && Date.now() - S.wkAct.at < 60000) return;
-  const { data } = await sb.from('activity').select('task_id,detail,created_at').eq('kind', 'status').gte('created_at', new Date(k).toISOString()).limit(5000);
-  const m = new Map(); const m2 = new Map(), m3 = new Map(); for (const a of data || []) { if (a.detail?.from === 'design_needed' && a.detail?.to !== 'design_needed') m.set(a.task_id, a.created_at); if (a.detail?.from === READY && a.detail?.to !== READY) m2.set(a.task_id, a.created_at); if (a.detail?.from === CLIENT && a.detail?.to !== CLIENT) m3.set(a.task_id, a.created_at); }
-  S.wkAct = { k, at: Date.now(), m, m2, m3 }; scheduleRender();
+  const k = Math.max(+wkStart(), +new Date('2026-12-17T09:50:24Z')); if (wkLoad.busy || (S.wkAct?.k === k && Date.now() - S.wkAct.at < 60000)) return;
+  wkLoad.busy = true;
+  try {
+    const rows = await fetchAll(() => sb.from('activity').select('id,task_id,detail,created_at').eq('kind', 'status').gte('created_at', new Date(k).toISOString()).order('id'));
+    const m = new Map(), m2 = new Map(), m3 = new Map(); const pos = (key) => statusOf(key).position;
+    for (const { task_id, detail: d, created_at } of rows) {
+      if (!d?.from || !d.to || pos(d.to) <= pos(d.from)) continue;   // only a step forward counts, not work sent back
+      const put = (map) => { if (!map.has(task_id) || map.get(task_id) < created_at) map.set(task_id, created_at); };
+      if (d.from === 'design_needed') put(m); if (d.from === READY) put(m2); if (d.from === CLIENT) put(m3);
+    }
+    S.wkAct = { k, at: Date.now(), m, m2, m3 };
+  } catch { S.wkAct = { k, at: Date.now(), m: S.wkAct?.m || new Map(), m2: S.wkAct?.m2 || new Map(), m3: S.wkAct?.m3 || new Map() }; }
+  finally { wkLoad.busy = false; }
+  scheduleRender();
 }
+const wkPast = (t, key) => statusOf(t.status).position > statusOf(key).position;   // still past that step now
 const wkOpen = () => [...S.tasks.values()].filter((t) => wkMine(t) && t.status === 'design_needed');
 const wkCount = (uid) => [...S.tasks.values()].filter((t) => t.assignees?.includes(uid) && !t.archived && !brandOf(t.brand_id)?.archived && t.status === 'design_needed').length;
 function wkRow(t, done) {
@@ -1556,21 +1583,21 @@ function scRow(t, done) {
     <div class="cp-main"><b class="cp-name">${esc(cleanTitle(t))}</b><span class="cp-sub"><span class="cp-brand">${esc(b?.name || '')}</span>${cpTag(cpKind(t))}</span></div>
     <div class="cp-dates"><div><i>Sends</i><b>${esc(schedSend(t) || 'No date')}</b></div></div>
     <span class="cp-chip ${chip[0]}">${esc(chip[1])}</span>
-    <div class="cp-acts">${kl ? `<a class="btn small primary" href="${esc(kl)}" target="_blank" rel="noopener">Klaviyo ↗</a>` : ''}</div>
+    <div class="cp-acts">${kl ? `<a class="btn small primary" href="${esc(kl)}" target="_blank" rel="noopener">Klaviyo ↗</a>` : ''}${done ? '' : `<button class="btn small ${kl ? 'ghost' : 'primary'}" data-act="markScheduled" data-id="${t.id}" title="You scheduled it in Klaviyo. Moves it to Complete.">Mark scheduled</button>`}</div>
   </div>`;
 }
 function copyPage(mode) {
   const work = mode === 'work', client = mode === 'client', sched = mode === 'sched' || client;
   const c = cpS(); const t0 = dayStart(new Date()); const wk = addDays(t0, 7);
-  const bf = (t) => (!c.brands.size || c.brands.has(t.brand_id)) && (!c.type || cpKind(t) === c.type);
+  const cq = (c.q || '').trim().toLowerCase(); const bf = (t) => (!c.brands.size || c.brands.has(t.brand_id)) && (!c.type || cpKind(t) === c.type) && (!cq || (t.title + ' ' + (brandOf(t.brand_id)?.name || '')).toLowerCase().includes(cq));
   const cmp = (a, b) => ((dueDate(a)?.getTime() ?? 9e15) - (dueDate(b)?.getTime() ?? 9e15)) || ((sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15)) || ((a.category === 'flow') - (b.category === 'flow'));
   const open = (work ? wkOpen() : client ? withClient() : sched ? toSchedule() : cpAll()).filter(bf).sort(sched ? (a, b) => (sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15) : cmp);
   const day = (t) => (sched ? (sendDate(t) ? dayStart(sendDate(t)) : null) : dueDate(t));
   const g = { overdue: open.filter((t) => day(t) && day(t) < t0), today: open.filter((t) => day(t) && +day(t) === +t0), week: open.filter((t) => day(t) && day(t) > t0 && day(t) <= wk) };
   g.later = open.filter((t) => !day(t) || day(t) > wk);
   const since = Date.now() - 7 * 864e5;
-  const doneL = (work ? [...S.tasks.values()].filter((t) => wkMine(t) && S.wkAct?.m.has(t.id))
-    : sched ? [...S.tasks.values()].filter((t) => !t.archived && S.wkAct?.[client ? 'm3' : 'm2']?.has(t.id))
+  const doneL = (work ? [...S.tasks.values()].filter((t) => wkMine(t) && S.wkAct?.m.has(t.id) && wkPast(t, 'design_needed'))
+    : sched ? [...S.tasks.values()].filter((t) => !t.archived && S.wkAct?.[client ? 'm3' : 'm2']?.has(t.id) && wkPast(t, client ? CLIENT : READY))
     : [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= since && cpMain(t))).filter(bf)
     .sort((a, b) => sched ? new Date(S.wkAct?.[client ? 'm3' : 'm2'].get(b.id)) - new Date(S.wkAct?.[client ? 'm3' : 'm2'].get(a.id)) : work ? new Date(S.wkAct?.m.get(b.id)) - new Date(S.wkAct?.m.get(a.id)) : new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
   const mineIds = (work || sched) ? new Set([...open, ...doneL].map((t) => t.brand_id)) : null;
@@ -1582,18 +1609,19 @@ function copyPage(mode) {
   const typeChip = (k, label, col) => `<button class="cp-fchip ${c.type === k ? 'on' : ''}" style="--c:${col}" data-cp="type" data-v="${k}">${label}</button>`;
   return `<div class="cpwrap">
     <div class="cp-bar"><div class="cpick"><button class="cp-trig ${sel.length ? 'set' : ''}" data-cp="pick">${trig}<span class="caret">▾</span></button>
-      ${c.pick ? `<div class="cp-pop"><input class="input" placeholder="Search brands" data-cp-q><label class="cp-opt"><input type="checkbox" data-cp-brand="" ${!c.brands.size ? 'checked' : ''}><span class="cp-all-ic">All</span> All brands</label>
-        ${brands.map((b) => `<label class="cp-opt" data-nm="${esc(b.name.toLowerCase())}"><input type="checkbox" data-cp-brand="${b.id}" ${c.brands.has(b.id) ? 'checked' : ''}>${brandLogo(b, 24)} ${esc(b.name)}</label>`).join('')}</div>` : ''}</div>
-      <div class="cp-filters">${typeChip('', 'All types', '#71717a')}${typeChip('campaign', 'Campaign', CP_TYPES.campaign[1])}${typeChip('flow', 'Flow', CP_TYPES.flow[1])}${typeChip('plain', 'Plain text', CP_TYPES.plain[1])}</div></div>
-    <div class="cp-stats">${stat(g.overdue.length, sched ? 'Past send date' : 'Overdue', 'red', 'overdue')}${stat(g.today.length, sched ? 'Send today' : 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, 'Done this week', 'ok', 'done')}</div>
-    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', client ? 'Done · client approved this week' : sched ? 'Done · scheduled this week' : work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
+      ${c.pick ? `<div class="cp-pop"><input class="input" placeholder="Search brands" data-cp-q data-keep="cpbrand" value="${esc(c.bq || '')}"><label class="cp-opt"><input type="checkbox" data-cp-brand="" ${!c.brands.size ? 'checked' : ''}><span class="cp-all-ic">All</span> All brands</label>
+        ${brands.map((b) => `<label class="cp-opt" data-nm="${esc(b.name.toLowerCase())}" ${c.bq && !b.name.toLowerCase().includes(c.bq.trim().toLowerCase()) ? 'style="display:none"' : ''}><input type="checkbox" data-cp-brand="${b.id}" ${c.brands.has(b.id) ? 'checked' : ''}>${brandLogo(b, 24)} ${esc(b.name)}</label>`).join('')}</div>` : ''}</div>
+      <div class="cp-filters">${typeChip('', 'All types', '#71717a')}${typeChip('campaign', 'Campaign', CP_TYPES.campaign[1])}${typeChip('flow', 'Flow', CP_TYPES.flow[1])}${typeChip('plain', 'Plain text', CP_TYPES.plain[1])}</div>
+      <label class="search cp-search">${ICON.search}<input placeholder="Search" data-cp-find data-keep="cpfind" aria-label="Search this page" value="${esc(c.q || '')}"></label></div>
+    <div class="cp-stats">${stat(g.overdue.length, sched ? 'Past send date' : 'Overdue', 'red', 'overdue')}${stat(g.today.length, sched ? 'Sends today' : 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, work || sched ? 'Done this week' : 'Done in 7 days', 'ok', 'done')}</div>
+    ${grp('overdue', sched ? 'Past send date' : 'Overdue', g.overdue, 'red')}${grp('today', sched ? 'Sends today' : 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', client ? 'Done · client approved this week' : sched ? 'Done · scheduled this week' : work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
   </div>`;
 }
 document.addEventListener('change', (e) => {
   const t = e.target; if (!['copy', 'work', 'sched', 'client'].includes(S.route.page)) return; const c = cpS();
   if (t.matches?.('[data-cp-brand]')) { const id = t.dataset.cpBrand; if (!id) c.brands.clear(); else if (t.checked) c.brands.add(id); else c.brands.delete(id); render(); }
 });
-document.addEventListener('input', (e) => { const t = e.target; if (t.matches?.('[data-cp-q]')) { const q = t.value.trim().toLowerCase(); document.querySelectorAll('.cp-opt[data-nm]').forEach((l) => { l.style.display = !q || l.dataset.nm.includes(q) ? '' : 'none'; }); } });
+document.addEventListener('input', (e) => { const t = e.target; if (t.matches?.('[data-cp-find]')) { cpS().q = t.value; scheduleRender(); return; } if (t.matches?.('[data-cp-q]')) { cpS().bq = t.value; const q = t.value.trim().toLowerCase(); document.querySelectorAll('.cp-opt[data-nm]').forEach((l) => { l.style.display = !q || l.dataset.nm.includes(q) ? '' : 'none'; }); } });
 document.addEventListener('click', async (e) => {
   if (!['copy', 'work', 'sched', 'client'].includes(S.route.page)) return; const c = cpS();
   const el = e.target.closest('[data-cp]');
@@ -1603,9 +1631,9 @@ document.addEventListener('click', async (e) => {
     return;
   }
   const a = el.dataset.cp;
-  if (a === 'pick') { c.pick = !c.pick; render(); }
-  else if (a === 'msg') { const t = getTask(el.dataset.id); const m = t && clMsg(t); if (m) { navigator.clipboard?.writeText(m); toast('Message copied. Paste it to the client.'); } }
-  else if (a === 'link') { const u = location.origin + location.pathname + '#/work'; navigator.clipboard?.writeText(u); toast('Link copied. It opens the designer\'s own dashboard after sign-in.'); }
+  if (a === 'pick') { c.pick = !c.pick; c.bq = ''; render(); }
+  else if (a === 'msg') { const t = getTask(el.dataset.id); const m = t && clMsg(t); if (m) await copyText(m, 'Message copied. Paste it to the client.'); }
+  else if (a === 'link') { const u = location.origin + location.pathname + '#/work'; await copyText(u, 'Link copied. It opens the designer\'s own dashboard after sign-in.'); }
   else if (a === 'type') { c.type = el.dataset.v; render(); }
   else if (a === 'jump') { const k = el.dataset.k; c.open.add(k); render(); document.getElementById('cpg-' + k)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   else if (a === 'grp') { const k = el.dataset.k; if (c.open.has(k)) c.open.delete(k); else c.open.add(k); render(); }
@@ -1630,13 +1658,13 @@ function dashboardPage() {
   const bars = (rows, max, opts = {}) => rows.length ? `<div class="hbars">${rows.map((r) => `
     <a class="hbar" ${r.href ? `href="${r.href}"` : ''} title="${esc(r.label)}: ${r.value}${r.late ? `, ${r.late} overdue` : ''}">
       <span class="hbar-l">${r.icon || ''}<span class="hbar-name">${esc(r.label)}</span></span>
-      <span class="hbar-track"><span class="hbar-fill" style="width:${max ? Math.max(2, (r.value / max) * 100) : 0}%;${r.color ? `background:${esc(r.color)}` : ''}"></span>${r.late ? `<span class="hbar-late" style="width:${(r.late / max) * 100}%"></span>` : ''}</span>
+      <span class="hbar-track"><span class="hbar-fill" style="width:${max && r.value ? Math.max(2, (r.value / max) * 100) : 0}%;${r.color ? `background:${esc(r.color)}` : ''}"></span>${r.late ? `<span class="hbar-late" style="width:${(r.late / max) * 100}%"></span>` : ''}</span>
       <span class="hbar-v">${r.value}${r.late ? ` <span class="late">· ${r.late} late</span>` : ''}</span>
     </a>`).join('')}</div>` : '<div class="muted-note">Nothing here.</div>';
 
   // pipeline by status
   const flow = [...S.statuses].sort((a, b) => a.position - b.position).filter((s) => !s.is_done && (!s.brand_group || !g || s.brand_group === g));
-  const statusRows = flow.map((s) => ({ label: s.label, value: open.filter((t) => t.status === s.key).length, color: s.color, icon: `<span class="dot" style="--c:${esc(s.color)}"></span>` }));
+  const statusRows = flow.filter((s) => s.key !== COPY).map((s) => ({ label: s.label, value: open.filter((t) => t.status === s.key).length, color: s.color, icon: `<span class="dot" style="--c:${esc(s.color)}"></span>` }));
   const sMax = Math.max(1, ...statusRows.map((r) => r.value));
 
   // workload by person
@@ -1774,24 +1802,45 @@ function inviteText(p) {
   return `Hi ${p.name.split(' ')[0]}, we now manage all brand tasks in Alif PM.\n\n1. Open ${url}\n2. Sign in with ${p.email} and the temporary password I send you separately.\n3. Click your name (bottom left) and set your own password.\n4. Add it as an app. Computer (Chrome): menu > Cast, save and share > Install page as app. iPhone: Share > Add to Home Screen. Android: menu > Add to Home screen.\n\nYou will land on "My tasks". Move a task's status as soon as your part is done.`;
 }
 
-// ---- quick finder (Cmd/Ctrl + K)
+// ---- quick finder (Cmd/Ctrl + K): pages, brands and tasks, including old and archived ones
 function finder() {
+  closeSide();
   const el = document.getElementById('modal');
-  el.innerHTML = `<div class="modal-bg" data-act="closeModal"><div class="modal finder"><input class="input" id="fq" placeholder="Jump to a brand or task…" autocomplete="off"><div id="fres" class="fres"></div></div></div>`;
+  el.innerHTML = `<div class="modal-bg" data-act="closeModal"><div class="modal finder"><input class="input" id="fq" placeholder="Search tasks, brands and pages…" autocomplete="off"><div id="fres" class="fres"></div></div></div>`;
+  const bg = el.querySelector('.modal-bg'); bg.addEventListener('mousedown', (ev) => { S.downOnBackdrop = ev.target === ev.currentTarget; });
   const q = document.getElementById('fq'); q.focus();
+  const admin = isAdmin();
+  const pages = [['Due soon', '#/today', NAV_IC.soon], ['My tasks', '#/mine', NAV_IC.mine], ['All tasks', '#/all', NAV_IC.all]]
+    .concat(admin ? [['Client review', '#/client', NAV_IC.soon], ['Copy needed', '#/copy', NAV_IC.all], ['Emails to schedule', '#/sched', NAV_IC.soon], ['Dashboard', '#/dashboard', NAV_IC.dashboard], ['Performance', '#/performance', NAV_IC.dashboard], ['Brands, links & tools', '#/brands', NAV_IC.brands], ['Team', '#/team', NAV_IC.team]]
+      .concat(S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => [p.name + ' · work', '#/work/' + p.id, NAV_IC.mine])) : [['My dashboard', '#/work', NAV_IC.dashboard]])
+    .concat(S.mine ? [['Personal Tasks', '#/personal', NAV_IC.lock], ['Agency toolkit', '#/personal/toolkit', NAV_IC.tool]] : []);
+  let old = []; let oldFor = ''; let timer = null;
+  const words = () => q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (text, w) => w.every((x) => text.includes(x));
+  const row = (t) => ({ href: `#/all/t/${t.id}`, html: `${dot(t, false)}<span class="ft">${esc(t.title)}</span><span class="hint">${esc(brandOf(t.brand_id)?.name || '')}${t.archived ? ' · archived' : ''}</span>` });
   const draw = () => {
-    const s = q.value.trim().toLowerCase();
-    const brands = S.brands.filter((b) => !b.archived && (!s || b.name.toLowerCase().includes(s))).slice(0, s ? 5 : 8)
-      .map((b) => ({ href: `#/brand/${b.id}`, html: `${brandLogo(b, 18)}<span>${esc(b.name)}</span><span class="hint">Brand</span>` }));
-    const tasks = s ? [...S.tasks.values()].filter((t) => (t.title + ' ' + cleanTitle(t)).toLowerCase().includes(s)).slice(0, 8)
-      .map((t) => ({ href: `#/all/t/${t.id}`, html: `${dot(t, false)}<span class="ft">${esc(cleanTitle(t))}</span><span class="hint">${esc(brandOf(t.brand_id)?.name || '')}</span>` })) : [];
-    const items = [...brands, ...tasks];
-    document.getElementById('fres').innerHTML = items.map((x, i) => `<a href="${x.href}" class="${i === 0 ? 'on' : ''}">${x.html}</a>`).join('') || '<div class="muted-note">No matches</div>';
+    const w = words(); const s = w.join(' ');
+    const heads = []; const add = (label, items) => { if (items.length) heads.push(`<div class="fhead">${label}</div>` + items.map((x) => `<a href="${x.href}">${x.html}</a>`).join('')); };
+    const known = w.length ? [...S.tasks.values()].filter((t) => hit((t.title + ' ' + (brandOf(t.brand_id)?.name || '')).toLowerCase(), w)).sort((a, b) => isDone(a) - isDone(b) || String(a.send_at || '9999').localeCompare(String(b.send_at || '9999'))) : [];
+    add('Pages', pages.filter(([l]) => !w.length || hit(l.toLowerCase(), w)).slice(0, w.length ? 4 : 6).map(([l, href, ic]) => ({ href, html: `${ic}<span class="ft">${esc(l)}</span>` })));
+    add('Brands', S.brands.filter((b) => !b.archived && (!w.length || hit(b.name.toLowerCase(), w))).slice(0, w.length ? 5 : 6).map((b) => ({ href: `#/brand/${b.id}`, html: `${brandLogo(b, 20)}<span class="ft">${esc(b.name)}</span>` })));
+    add('Tasks', known.slice(0, 12).map(row));
+    if (s && oldFor === s) add('Older and archived', old.filter((t) => !S.tasks.has(t.id)).slice(0, 8).map(row));
+    if (S.mine && w.length) add('Personal Tasks', S.mineList.filter((t) => !t.archived && hit(t.title.toLowerCase(), w)).slice(0, 5).map((t) => ({ href: '#/personal/t/' + t.id, html: `${NAV_IC.lock}<span class="ft">${esc(t.title)}</span>` })));
+    const box = document.getElementById('fres'); if (!box) return;
+    box.innerHTML = heads.join('') || '<div class="muted-note">No matches</div>'; box.querySelector('a')?.classList.add('on');
   };
-  q.addEventListener('input', draw);
+  const lookBack = async () => {   // tasks finished long ago are not kept in memory, so ask the database
+    const w = words(); const s = w.join(' '); if (s.length < 3) return;
+    let k = sb.from('tasks').select('id,title,brand_id,status,type,category,assignees,archived,send_at').order('send_at', { ascending: false, nullsFirst: false }).limit(20);
+    for (const x of w) k = k.ilike('title', '%' + x.replace(/[\\%_]/g, '\\$&') + '%');
+    const { data } = await k; if (words().join(' ') !== s) return;
+    old = (data || []).filter(mineOnly); oldFor = s; draw();
+  };
+  q.addEventListener('input', () => { draw(); clearTimeout(timer); timer = setTimeout(lookBack, 250); });
   q.addEventListener('keydown', (e) => {
     const links = [...document.querySelectorAll('#fres a')]; const i = links.findIndex((a) => a.classList.contains('on'));
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const n = (i + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length; links.forEach((a, k) => a.classList.toggle('on', k === n)); links[n]?.scrollIntoView({ block: 'nearest' }); }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && links.length) { e.preventDefault(); const n = (i + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length; links.forEach((a, k) => a.classList.toggle('on', k === n)); links[n].scrollIntoView({ block: 'nearest' }); }
     if (e.key === 'Enter' && links[i]) { e.preventDefault(); location.hash = links[i].getAttribute('href'); closeModal(); }
   });
   document.getElementById('fres').addEventListener('click', () => setTimeout(closeModal, 0));
@@ -2122,7 +2171,7 @@ async function loadArchived() {
   if (archivedLoading) return archivedLoading;
   archivedLoading = (async () => {
   const rows = await fetchAll(() => sb.from('tasks').select('*').eq('archived', true).order('id'));
-  S.archived = new Map(rows.map((t) => [t.id, t]));
+  S.archived = new Map(rows.filter(mineOnly).map((t) => [t.id, t]));
   S.archivedLoaded = true;
   })();
   try { await archivedLoading; } finally { archivedLoading = null; }
@@ -2164,7 +2213,7 @@ async function bulkStatus(all, status) {
   const ids = all.filter((id) => { const t = getTask(id); return t && !blockedMove(t, status); });
   const skipped = all.length - ids.length;
   if (!ids.length) { const t = getTask(all[0]); if (t) toast(blockedMove(t, status), { error: true }); return; }
-  const before = new Map(ids.map((id) => [id, getTask(id)?.status]));
+  const before = new Map(ids.map((id) => [id, getTask(id)?.status])); if (S.wkAct) S.wkAct.at = 0;
   if (await bulkPatch(ids, { status, sort_order: null })) {
     S.sel.clear(); render();
     toast(`${ids.length} moved to ${statusOf(status).label}${skipped ? ` (${skipped} left where they were: that step is not for them)` : ''}`, { undo: async () => {
@@ -2180,7 +2229,8 @@ async function bulkAssign(ids, pid) {
     const assignees = pid === 'none' ? [] : [...new Set([...t.assignees, pid])];
     const { error } = await sb.from('tasks').update({ assignees }).eq('id', t.id);
     if (error) { ok = false; toast(errMsg(error), { error: true }); break; }
-    S.tasks.has(t.id) ? S.tasks.set(t.id, { ...t, assignees }) : S.archived.set(t.id, { ...t, assignees });
+    const n = { ...t, assignees };
+    if (!mineOnly(n)) { S.tasks.delete(t.id); S.archived.delete(t.id); } else S.tasks.has(t.id) ? S.tasks.set(t.id, n) : S.archived.set(t.id, n);
   }
   if (ok) { S.sel.clear(); toast(pid === 'none' ? 'Unassigned' : `Assigned to ${pname(pid)}`); }
   render();
@@ -2206,7 +2256,7 @@ function bulkBar() {
   const archivedView = S.f.status === 'archived';
   paint(el, `<div class="bulk"><b>${ids.length} selected</b>
     ${archivedView ? (isAdmin() ? '<button class="btn small" data-act="bulkRestore">Restore</button>' : '') : `
-    <select class="ghost-select" data-bulk="status"><option value="">Move to…</option>${S.statuses.map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select>
+    <select class="ghost-select" data-bulk="status"><option value="">Move to…</option>${S.statuses.filter((s) => s.key !== COPY).map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select>
     <select class="ghost-select" data-bulk="assign"><option value="">Assign…</option>${S.profiles.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}<option value="none">Nobody</option></select>
     ${isAdmin() ? '<button class="btn small" data-act="bulkArchive">Archive</button>' : ''}`}
     ${isAdmin() ? `<button class="btn small ghost danger" data-act="bulkDelete">Delete</button>` : ''}
@@ -2295,11 +2345,21 @@ document.addEventListener('drop', (e) => { if (!S.navDrag) return; const r = e.t
   const i = keys.indexOf(r.dataset.nk) + (r.classList.contains('dropafter') ? 1 : 0); keys.splice(i, 0, S.navDrag);
   localStorage.setItem('pm.navorder', JSON.stringify(keys)); S.navDrag = null; renderSide(); });
 document.addEventListener('dragend', () => { S.navDrag = null; document.querySelectorAll('#topnav .dragging,.dropbefore,.dropafter').forEach((x) => x.classList.remove('dragging', 'dropbefore', 'dropafter')); });
+// phones: the main places at the bottom of the screen, like an app
+function renderTabbar() {
+  const p = S.route.page;
+  const link = (hash, label, icon, on) => `<a href="${hash}" class="${on ? 'on' : ''}" ${on ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></a>`;
+  const btn = (act, label, icon, cls = '') => `<button data-act="${act}" class="${cls}" aria-label="${label}">${icon}<span>${label}</span></button>`;
+  paint(document.getElementById('tabbar'), (isAdmin() ? link('#/today', 'Due soon', NAV_IC.soon, p === 'today') : link('#/work', 'Dashboard', NAV_IC.dashboard, p === 'work'))
+    + link('#/mine', 'My tasks', NAV_IC.mine, p === 'mine')
+    + btn(p === 'personal' ? 'pnew' : 'newTask', 'New', svg('<path d="M8 3v10M3 8h10"/>'), 'tab-new')
+    + btn('finder', 'Search', svg('<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>'))
+    + btn('menu', 'Menu', svg('<path d="M2.5 4.500h11M2.5 8h11M2.5 11.500h11"/>')));
+}
 function renderSide() {
   const r = S.route; const uid = S.me.id;
   const open = [...S.tasks.values()].filter((t) => t.status !== COPY && !isDone(t) && !brandOf(t.brand_id)?.archived);
   const count = (fn) => open.filter(fn).length || '';
-  const soon = addDays(dayStart(new Date()), 2);
   const nav = (hash, label, n, on, icon = '') => `<div class="nav-row ${on ? 'on' : ''}"><a class="nav-item" href="${hash}">${icon}<span class="name">${label}</span><span class="count">${n}</span></a></div>`;
   const brandRow = (b) => {
     const nu = safeUrl(b.notion_url);
@@ -2315,12 +2375,12 @@ function renderSide() {
     ${closedSec.has(key) ? '' : `<nav>${items}</nav>`}` : '';
   const darkNow = document.documentElement.dataset.theme === 'dark';
   paint(document.getElementById('side'), `
-    <div class="side-head"><span class="logo"><img src="logo.png" alt=""></span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Jump to (⌘K)">⌘K</button></div>
+    <div class="side-head"><span class="logo"><img src="logo.png" alt=""></span>${esc(APP_NAME)}<button class="kbd" data-act="finder" title="Search everything (⌘K). N adds a task, / searches the page">⌘K</button></div>
     <div class="side-scroll">
     <nav id="topnav">
       ${navOrder([
-        ['today', nav('#/today', 'Due soon', count((t) => { const d = sendDate(t); return d && d < soon; }), r.page === 'today', NAV_IC.soon)],
-        ['mine', nav('#/mine', isAdmin() && (toReview().length + toSchedule().length) ? `My tasks${toReview().length ? ` <i class="review-badge" title="Emails to review or send to a client">${toReview().length}</i>` : ''}` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)],
+        ['today', nav('#/today', 'Due soon', count(needsNow), r.page === 'today', NAV_IC.soon)],
+        ['mine', nav('#/mine', isAdmin() && toReview().length ? `My tasks <i class="review-badge" title="Emails waiting for your review">${toReview().length}</i>` : 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)],
         ['work', !isAdmin() ? nav('#/work', 'My dashboard', wkCount(S.me.id) || '', r.page === 'work', NAV_IC.dashboard) : ''],
         ['client', isAdmin() ? nav('#/client', 'Client review', withClient().length || '', r.page === 'client', NAV_IC.soon) : ''],
         ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
@@ -2354,7 +2414,7 @@ function filterBar(showBrand) {
     <label class="search">${ICON.search}<input placeholder="Search" value="${esc(f.q)}" data-f="q" data-keep="search"></label>
     ${r.page !== 'today' ? `<span class="tabs">${tab('open', 'Open')}${tab('done', 'Done')}${tab('all', 'All')}${isAdmin() ? tab('archived', 'Archived') : ''}</span><span class="sep"></span>` : ''}
     ${r.page !== 'mine' ? `<select class="ghost-select ${f.who ? 'set' : ''}" data-f="who">${opt('', 'Anyone', f.who)}${opt(S.me.id, 'Me', f.who)}${opt('none', 'Unassigned', f.who)}
-      ${active.filter((p) => p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>` : ''}
+      ${active.filter((p) => isAdmin() && p.id !== S.me.id).map((p) => opt(p.id, p.name, f.who)).join('')}</select>` : ''}
     ${showBrand && r.page !== 'mine' ? `<select class="ghost-select ${f.bgroup ? 'set' : ''}" data-f="bgroup">${opt('', 'All brand groups', f.bgroup)}${GROUPS.slice(0, 2).map(([k, l]) => opt(k, l, f.bgroup)).join('')}</select>` : ''}
     ${showBrand ? `<select class="ghost-select ${f.brand ? 'set' : ''}" data-f="brand">${opt('', 'All brands', f.brand)}${S.brands.filter((b) => !b.archived && (!f.bgroup || b.brand_group === f.bgroup)).map((b) => opt(b.id, b.name, f.brand)).join('')}</select>` : ''}
     <select class="ghost-select ${f.type ? 'set' : ''}" data-f="type">${opt('', 'All types', f.type)}${opt('k:campaign', 'Campaigns', f.type)}${opt('k:flow', 'Flows', f.type)}<option disabled>──────</option>${S.types.map((t) => opt(t.key, t.label, f.type)).join('')}</select>
@@ -2373,7 +2433,7 @@ function hero(page) {
   const between = (a, b) => open.filter((t) => { const d = sendDate(t); return d && d >= a && d < b; }).length;
   const late = open.filter(isLate).length; const today = between(t0, t1); const tomorrow = between(t1, t2);
   const done = pool.filter((t) => isDone(t) && t.completed_at && new Date(t.completed_at) >= addDays(t0, -6)).length;
-  const count = personal ? open.length : open.filter((t) => { const d = sendDate(t); return d && d < t2; }).length;
+  const count = personal ? open.length : open.filter(needsNow).length;
   const line = !count ? 'You are all clear.' : personal ? `${count} task${count > 1 ? 's' : ''} on your plate.` : `${count} task${count > 1 ? 's' : ''} need attention.`;
   const tile = (key, label, n, hint, cls = '') => {
     const on = key === 'none-who' ? S.f.who === 'none' : key && S.f.when === key;
@@ -2398,7 +2458,6 @@ function hero(page) {
 const QTZ = 'Asia/Qatar';
 const MYSEC = 'pm.mysec';
 const closedMy = () => { try { return new Set(JSON.parse(localStorage.getItem(MYSEC) || '[]')); } catch { return new Set(); } };
-const MY_KEYS = ['review'];
 const secChev = (key, shut) => `<button class="sec-chev" data-act="mySec" data-id="${key}" aria-expanded="${!shut}" aria-label="${shut ? 'Expand' : 'Collapse'} this section" title="${shut ? 'Expand' : 'Collapse'}"><span class="chev ${shut ? 'shut' : ''}">▾</span></button>`;
 const toSchedule = () => [...S.tasks.values()].filter((t) => t.status === READY && !t.archived && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
@@ -2415,22 +2474,10 @@ function schedSend(t) {
   if (!t.send_time_set) return fmtDay(d);
   return `${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: QTZ })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: QTZ })} Qatar`;
 }
-function schedulePanel(shut) {
-  if (!isAdmin()) return '';
-  const all = toSchedule();
-  const brands = [...new Map(all.map((t) => [t.brand_id, brandOf(t.brand_id)])).values()].filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
-  const g = brands.some((b) => b.id === S.schedBrand) ? S.schedBrand : '';
-  const list = all.filter((t) => !g || t.brand_id === g);
-  const pill = (k, l, n) => `<button data-sbrand="${esc(k)}" class="${g === k ? 'on' : ''}">${esc(l)} ${n}</button>`;
-  const rows = list.map((t) => { const u = schedUrgency(t); const kl = safeUrl(t.klaviyo_url);
-    return `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw">${esc(schedSend(t))}</span><span class="urg ${u.cls}">${esc(u.label)}</span>${kl ? `<a class="btn small" href="${esc(kl)}" target="_blank" rel="noopener">Klaviyo ↗</a>` : ''}<button class="btn small primary" data-act="markScheduled" data-id="${t.id}" title="Sets it to Complete: you scheduled it in Klaviyo">Mark scheduled</button></div>`; }).join('');
-  return `<section class="review-box"><div class="review-head">${secChev('sched', shut)}<span class="dot" style="--c:${esc(statusOf(READY)?.color || '#f5a524')}"></span><b>${all.length ? `${all.length} email${all.length > 1 ? 's' : ''} to schedule` : 'Nothing to schedule. All caught up.'}</b>
-    ${all.length ? `<span class="tabs seg">${pill('', 'All', all.length)}${brands.map((b) => pill(b.id, b.name, all.filter((t) => t.brand_id === b.id).length)).join('')}</span>` : ''}</div>
-    ${shut ? '' : rows}</section>`;
-}
 function reviewPanel(shut) {
   if (!isAdmin()) return '';
   const all = toReview(); const g = S.reviewGroup || '';
+  if (!all.length) return `<div class="review-none"><span class="dot full" style="--c:#30a46c"></span>Nothing waiting for your review</div>`;
   const cnt = (k) => all.filter((t) => !k || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === k).length;
   const list = all.filter((t) => !g || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === g);
   return `<section class="review-box"><div class="review-head">${secChev('review', shut)}<span class="dot" style="--c:${esc(statusOf('design_completed').color)}"></span><b>${list.length ? `${list.length} email${list.length > 1 ? 's' : ''} to review` : 'Nothing waiting for your review'}</b>
@@ -2443,17 +2490,7 @@ function clientLink(t) {
   const url = safeUrl(design ? t.figma_url : t.copy_doc_url);
   return url ? `<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener">${design ? 'Figma' : 'Copy doc'} ↗</a>` : '';
 }
-function clientPanel(shut) {
-  if (!isAdmin()) return '';
-  const list = withClient(); const n = list.length;
-  return `<section class="review-box"><div class="review-head">${secChev('client', shut)}<span class="dot" style="--c:${esc(statusOf(CLIENT).color)}"></span><b>${n ? `${n} email${n > 1 ? 's' : ''} for client review` : 'Nothing waiting on a client'}</b><span>Send to the client, then mark approved</span></div>
-    ${shut ? '' : list.map((t) => `<div class="review-row" data-open="${t.id}">${brandLogo(brandOf(t.brand_id), 16)}<span class="rb">${esc(brandOf(t.brand_id)?.name || '')}</span><span class="rt">${esc(cleanTitle(t))}</span><span class="rw ${isLate(t) ? 'late' : ''}">${esc(fmtSend(t, true))}</span>${clientLink(t)}<button class="btn small" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button></div>`).join('')}</section>`;
-}
-function mySections() {
-  if (!isAdmin()) return '';
-  const shut = closedMy(); const allShut = MY_KEYS.every((k) => shut.has(k));
-  return `<div class="sec-bar"><button class="btn small ghost" data-act="mySecAll">${allShut ? 'Expand all' : 'Collapse all'}</button></div>${reviewPanel(shut.has('review'))}`;
-}
+function mySections() { return isAdmin() ? reviewPanel(closedMy().has('review')) : ''; }
 function pickTile(key) {
   if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
   else S.f.when = S.f.when === key ? '' : key;
@@ -2464,7 +2501,7 @@ function pickTile(key) {
 let lastView = '';
 function renderMain() {
   const r = S.route; const top = document.getElementById('top'); const content = document.getElementById('content');
-  const menu = `<button class="btn small menu-btn" data-act="menu">☰</button>`;
+  const menu = `<button class="btn small menu-btn" data-act="menu" aria-label="Menu">☰</button>`;
   // a soft entrance when you move to another page, not on every refresh
   const view = r.page + '/' + (r.id || '') + '/' + S.view;
   if (view !== lastView) {
@@ -2537,7 +2574,7 @@ function renderMain() {
       ${isAdmin() ? `<a href="#" class="ext" data-act="brandMenu" data-id="${b.id}">Brand options</a>` : ''}`;
   }
   paint(top, `<div class="topbar ${withHero ? 'slim' : ''}">${menu}${r.page === 'brand' ? brandLogo(brandOf(r.id), 30) : ''}<h2>${esc(title)}</h2><span class="spacer"></span>
-    <button class="btn primary" data-act="newTask">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${withHero ? '' : filterBar(r.page !== 'brand')}`);
+    <button class="btn primary" data-act="newTask" title="New task (N)">New task</button></div>${sub ? `<div class="subline">${sub}</div>` : ''}${withHero ? '' : filterBar(r.page !== 'brand')}`);
   // on the two home pages the greeting and filters scroll with the list
   const head = withHero ? hero(r.page) + (r.page === 'mine' ? mySections() : '') + filterBar(true) : '';
   if (S.f.status === 'archived' && !S.archivedLoaded) { paint(content, head + '<div class="empty">Loading archived tasks…</div>'); loadArchived().then(render).catch((e) => toast(errMsg(e), { error: true })); return; }
@@ -2676,9 +2713,9 @@ function renderDrawer() {
       <button class="status-btn" data-act="statusMenu" data-id="${t.id}">${dot(t, false)}${esc(st.label)} <span class="caret">▾</span></button>
       <span class="crumb"><a href="#/brand/${t.brand_id}">${esc(b?.name || 'No brand')}</a><span class="saved" id="saved"></span></span>
       <button class="btn small link-main" data-act="copyLink" data-id="${t.id}">${ICON_LINK}Copy link</button>
-      <button class="btn small ghost" data-act="dupTask" data-id="${t.id}">Duplicate</button>
-      ${!isAdmin() ? '' : t.archived ? `<button class="btn small" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
-      ${isAdmin() ? `<button class="btn small ghost danger" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
+      <button class="btn small ghost x-more" data-act="taskMore" aria-label="More options" title="More options">⋯</button><button class="btn small ghost xm" data-act="dupTask" data-id="${t.id}">Duplicate</button>
+      ${!isAdmin() ? '' : t.archived ? `<button class="btn small xm" data-act="restoreTask" data-id="${t.id}">Restore</button>` : `<button class="btn small ghost xm" data-act="archiveTask" data-id="${t.id}">Archive</button>`}
+      ${isAdmin() ? `<button class="btn small ghost danger xm" data-act="deleteTask" data-id="${t.id}">Delete</button>` : ''}
       <button class="btn small ghost x-close" data-act="closeTask" aria-label="Close" title="Close">✕</button></div>
     <div class="drawer-cols">
     <div class="drawer-body t-main">
@@ -2743,7 +2780,8 @@ async function fetchSingle(id) {
 async function fetchSingleNow(id) {
   const { data, error } = await sb.from('tasks').select('*').eq('id', id).maybeSingle();
   if (error) { toast(errMsg(error), { error: true }); return; }
-  if (data) { (data.archived ? S.archived : S.tasks).set(id, data); render(); }
+  if (data && !mineOnly(data)) { if (S.route.task === id) { toast('That task belongs to someone else.', { error: true }); closeTask(); } }
+  else if (data) { (data.archived ? S.archived : S.tasks).set(id, data); render(); }
   else if (S.route.task === id) { toast('That task was deleted or archived.', { error: true }); closeTask(); }
 }
 
@@ -2864,11 +2902,11 @@ function newTaskModal() {
   modal(`<h3>New task</h3>
     <label class="field"><span>Brand</span><select class="input" name="brand_id" required><option value="">Choose a brand</option>
       ${S.brands.filter((b) => !b.archived).map((b) => `<option value="${b.id}" ${b.id === brandId ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
-    <label class="field"><span>Title</span><input class="input" name="title" required placeholder="e.g. DESIGN | Black Friday early access"></label>
+    <label class="field"><span>Title</span><input class="input" name="title" required placeholder="[DEC] 18 // CAMPAIGN // DESIGN // TOPIC // (SEND ON FRI, DEC 18 @ 8 AM GMT)"></label>
     <div class="grid2">
       <label class="field"><span>Kind</span><select class="input" name="category"><option value="campaign">Campaign</option><option value="flow">Flow</option><option value="">Not an email</option></select></label>
       <label class="field"><span>Type</span><select class="input" name="type">${S.types.map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`).join('')}</select></label>
-      <label class="field"><span>Status</span><select class="input" name="status">${S.statuses.filter((s) => !s.is_done).map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select></label>
+      <label class="field"><span>Status</span><select class="input" name="status">${[...S.statuses].sort((x, y) => (x.key === COPY) - (y.key === COPY) || x.position - y.position).filter((s) => !s.is_done && (isAdmin() || s.key !== COPY)).map((s) => `<option value="${esc(s.key)}">${esc(s.label)}</option>`).join('')}</select></label>
       <label class="field"><span>Send date</span><input class="input" type="date" name="date"></label>
       <label class="field"><span>Send time (optional)</span><input class="input" type="time" name="time"></label>
     </div>
@@ -2884,7 +2922,7 @@ function newTaskModal() {
     const why = blockedMove(row, row.status); if (why) return why;
     const { data, error } = await sb.from('tasks').insert(row).select().single();
     if (error) throw error;
-    S.tasks.set(data.id, data); openTask(data.id);
+    if (mineOnly(data)) { S.tasks.set(data.id, data); openTask(data.id); } else { render(); toast('Task created'); }
   });
 }
 
@@ -2969,6 +3007,15 @@ async function reloadProfiles() {
   S.profiles = data; S.me = person(S.me.id) || S.me;
 }
 
+// phones: Duplicate, Archive and Delete sit behind one ⋯ button
+function taskMore(btn) {
+  const open = document.querySelector('.popover'); open?.remove(); if (open?.classList.contains('more-pop')) return;
+  const box = document.createElement('div'); box.className = 'popover more-pop';
+  box.innerHTML = [...btn.parentElement.querySelectorAll('.xm')].map((b) => `<button data-act="${esc(b.dataset.act)}" data-id="${esc(b.dataset.id)}" class="${b.classList.contains('danger') ? 'is-danger' : ''}">${esc(b.textContent)}</button>`).join('');
+  document.body.appendChild(box);
+  const r = btn.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(r.right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px'; box.style.top = r.bottom + 6 + 'px';
+}
 // status popover
 function statusMenu(btn, id) {
   document.querySelector('.popover')?.remove();
@@ -2987,10 +3034,11 @@ function statusMenu(btn, id) {
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async (e) => {
   const pop = document.querySelector('.popover');
-  if (pop && !pop.contains(e.target) && !e.target.closest('[data-act="statusMenu"], [data-act="brandMenu"], [data-act="tagMenu"], [data-act="listMenu"], [data-act="pmenu"]')) pop.remove();
+  if (pop && !pop.contains(e.target) && !e.target.closest('[data-act="statusMenu"], [data-act="brandMenu"], [data-act="tagMenu"], [data-act="listMenu"], [data-act="pmenu"], [data-act="taskMore"]')) pop.remove();
   const a = e.target.closest('[data-act]');
   if (a) {
     const act = a.dataset.act; const id = a.dataset.id;
+    if (a.closest('.more-pop')) a.closest('.more-pop').remove();
     if (act === 'closeModal' && a.classList.contains('modal-bg') && (e.target !== a || S.downOnBackdrop === false)) return; // clicks inside the modal
     e.preventDefault(); e.stopPropagation();
     try {
@@ -2998,6 +3046,7 @@ document.addEventListener('click', async (e) => {
       else if (act === 'statusMenu') statusMenu(a, id);
       else if (act === 'setStatus') { document.querySelector('.popover')?.remove(); await setStatus(id, a.dataset.status); }
       else if (act === 'newTask') newTaskModal();
+      else if (act === 'taskMore') taskMore(a);
       else if (act === 'newBrand') brandModal(null);
       else if (act === 'editBrand') { document.querySelector('.popover')?.remove(); brandModal(id); }
       else if (act === 'closeModal') closeModal();
@@ -3059,9 +3108,8 @@ document.addEventListener('click', async (e) => {
       else if (act === 'editLink') { S.editLink = a.dataset.fieldName; S.linkDraft = undefined; render(); const x = document.querySelector('.main-edit input'); x?.focus(); x?.select(); }
       else if (act === 'cancelLink') { S.editLink = null; S.linkDraft = undefined; render(); }
       else if (act === 'mySec') { const c = closedMy(); c.has(id) ? c.delete(id) : c.add(id); localStorage.setItem(MYSEC, JSON.stringify([...c])); render(); }
-      else if (act === 'mySecAll') { const c = closedMy(); localStorage.setItem(MYSEC, JSON.stringify(MY_KEYS.every((k) => c.has(k)) ? [] : MY_KEYS)); render(); }
       else if (act === 'markScheduled') { const t0 = getTask(id); if (t0 && await updateTask(id, { status: 'complete', scheduled_at: new Date().toISOString(), sort_order: null })) toast('Marked as scheduled.', { undo: () => updateTask(id, { status: READY, scheduled_at: null, sort_order: t0.sort_order ?? null }) }); }
-      else if (act === 'needsChanges') { const back = typeOf(S.tasks.get(id)?.type).needs_design ? 'design_needed' : 'copy_needed'; await setStatus(id, back); document.querySelector('#extras textarea')?.focus(); toast(`Back to ${statusOf(back).label}. Write what to change in the comments.`); }
+      else if (act === 'needsChanges') { const back = typeOf(getTask(id)?.type).needs_design ? 'design_needed' : 'copy_needed'; if (await setStatus(id, back, { force: true })) { document.querySelector('#extras textarea')?.focus(); toast('Write what to change in the comments.'); } }
       else if (act === 'copyName') { await navigator.clipboard.writeText((document.querySelector('.title-top')?.value || getTask(id)?.title || '').trim()); toast('Name copied.'); }
       else if (act === 'docMore') { S.docOpen = !S.docOpen; render(); }
       else if (act === 'moreDetails') { S.moreOpen = !S.moreOpen; render(); }
@@ -3079,7 +3127,7 @@ document.addEventListener('click', async (e) => {
     } catch (ex) { toast(errMsg(ex), { error: true }); }
     return;
   }
-  if (e.target.closest('a')) { document.getElementById('side')?.classList.remove('open'); return; }
+  if (e.target.closest('a')) { closeSide(); return; }
   const pk = e.target.closest('[data-pick]');
   if (pk) { const id = pk.dataset.pick; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); render(); return; }
   const tl = e.target.closest('[data-tile]');
@@ -3092,8 +3140,6 @@ document.addEventListener('click', async (e) => {
   if (qa) { if (S.qadd !== qa.dataset.qadd) S.qaddDraft = ''; S.qadd = qa.dataset.qadd; render(); document.querySelector('.qadd input[name=title]')?.focus(); return; }
   const cl = e.target.closest('[data-cal]');
   if (cl) { const n = +cl.dataset.cal; const m = S.cal || new Date(); S.cal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); return; }
-  const sbp = e.target.closest('[data-sbrand]');
-  if (sbp) { S.schedBrand = sbp.dataset.sbrand; localStorage.setItem('pm.schedBrand', S.schedBrand); render(); return; }
   const rg = e.target.closest('[data-rgroup]');
   if (rg) { S.reviewGroup = rg.dataset.rgroup; localStorage.setItem('pm.reviewGroup', S.reviewGroup); render(); return; }
   const dg = e.target.closest('[data-dash]');
@@ -3182,6 +3228,10 @@ document.addEventListener('focusout', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
+  if (S.loaded && !e.metaKey && !e.ctrlKey && !e.altKey && !S.route.task && !document.getElementById('modal')?.innerHTML && !e.target.closest?.('input, textarea, select, [contenteditable]')) {
+    if (e.key === 'n') { e.preventDefault(); S.route.page === 'personal' ? personalModal() : newTaskModal(); return; }
+    if (e.key === '/') { e.preventDefault(); const x = document.querySelector('[data-keep="search"], [data-keep="cpfind"], [data-keep="psearch"]'); if (x) x.focus(); else finder(); return; }
+  }
   if (e.key === 'Enter' && e.target.classList?.contains('title-top')) { e.preventDefault(); e.target.blur(); return; }
   if (e.key === 'Escape') {
     if (e.target.closest?.('form[data-pform]')) { S.padd = null; S.pdraft = ''; render(); return; }
@@ -3349,7 +3399,7 @@ if (!configured) renderSetup();
 else {
   sb.auth.onAuthStateChange((event) => {
     if (event === 'SIGNED_IN' && !S.loaded) boot();
-    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); S.mine = false; S.mineList = []; S.myLinks = []; S.pdraft = ''; S.padd = null; renderAuth(); }
+    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); S.archived = new Map(); S.archivedLoaded = false; S.olderDoneLoaded = false; S.comments = []; S.activity = []; S.wkAct = null; S.mine = false; S.mineList = []; S.myLinks = []; S.pdraft = ''; S.padd = null; renderAuth(); }
   });
   boot();
 }

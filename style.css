@@ -1332,3 +1332,180 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 .review-row .rw{font-size:14px;font-weight:600}
 .review-row:hover{background:var(--hover)}
 .review-box .logo-tile{width:26px!important;height:26px!important;border-radius:8px}
+
+/* ==========================================================================
+   v69: clear arrows, calmer dark board, thin scrollbars, proper phone layout
+   ========================================================================== */
+.btn{white-space:nowrap;flex-shrink:0}
+/* arrows drawn as shapes, so they are always visible */
+.chev,.group-head .chev,.nav-label .chev,.sec-chev .chev{font-size:0;width:22px;height:22px;flex:none}
+.nav-label .chev{font-size:0;width:18px;height:18px;background:none;border-color:transparent}
+.chev::before,.cp-trig .caret::before,.status-btn .caret::before{content:"";width:12px;height:12px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.2 6 7.8l3.500-3.600' fill='none' stroke='%23000' stroke-width='1.800' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.2 6 7.8l3.500-3.600' fill='none' stroke='%23000' stroke-width='1.800' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
+.cp-trig .caret,.status-btn .caret{font-size:0;display:inline-grid;place-items:center}
+.nav-label .chev.shut,[data-theme="dark"] .nav-label .chev.shut{background:none;border-color:transparent;color:inherit}
+[data-theme="dark"] .nav-label .chev{background:none;border-color:transparent}
+/* quiet scrollbars */
+*{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+/* dark board: calm, same family as the rest of the app */
+[data-theme="dark"] .content:has(.board){background:linear-gradient(135deg,#14161d 0%,#191722 55%,#141a21 100%)}
+/* keyboard focus */
+:focus-visible{outline:2px solid #5b8def;outline-offset:2px}
+input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
+/* review box when empty */
+.review-none{display:flex;align-items:center;gap:10px;margin:14px 0 18px;color:var(--muted);font-size:14px}
+[data-theme="dark"] .review-box,[data-theme="dark"] .review-head{background:var(--panel)}
+[data-theme="dark"] .review-box{border:1px solid var(--line)}
+/* search on the boards */
+.cp-search{margin-left:auto}
+.cp-bar .search.cp-search{width:200px;height:36px;display:flex;align-items:center;gap:8px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted)}
+.cp-search input{border:0;background:none;outline:0;width:100%;min-width:0;font-size:14px;color:var(--text);padding:0}
+.cp-search svg{width:15px;height:15px;flex:none}
+.cp-ghead{border-radius:10px}.cp-ghead:hover{background:var(--hover)}
+/* finder */
+.fhead{font-size:12px;font-weight:600;color:var(--muted);padding:10px 10px 4px}
+.fres .nav-ic{width:18px;height:18px;flex:none;color:var(--muted)}
+.fres{max-height:60vh}
+.x-more,.tabbar{display:none}
+.popover .is-danger{color:var(--danger)}
+.toast{display:flex;align-items:center}
+
+@media (max-width:900px){
+  .shell{height:100dvh;padding-bottom:calc(58px + env(safe-area-inset-bottom))}
+  .main{min-width:0}
+  /* bottom tab bar */
+  .tabbar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:15;height:calc(58px + env(safe-area-inset-bottom));padding:4px 6px env(safe-area-inset-bottom);background:var(--panel);border-top:1px solid var(--line)}
+  .tabbar a,.tabbar button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border:0;background:none;color:var(--muted);font-size:11px;font-weight:500;padding:0;border-radius:10px;min-width:0}
+  .tabbar .nav-ic{width:22px;height:22px;margin:0;color:inherit;opacity:1}
+  .tabbar .on{color:var(--text);font-weight:650}
+  .tabbar .tab-new .nav-ic{width:30px;height:30px;padding:6px;border-radius:10px;background:var(--text);color:var(--bg);stroke-width:2}
+  .tabbar .tab-new span{display:none}
+  .btn.menu-btn{display:none!important}
+  .topbar [data-act="newTask"],.topbar [data-act="pnew"]{display:none}
+  .bulk{bottom:calc(68px + env(safe-area-inset-bottom));scrollbar-width:none}
+  .toasts{bottom:calc(72px + env(safe-area-inset-bottom));width:max-content;max-width:94vw}
+  .update-bar{bottom:calc(68px + env(safe-area-inset-bottom));white-space:nowrap}
+  /* side menu */
+  .side.open,[data-theme="light"] .side.open{inset:0 18% 0 0;margin:0;border-radius:0 18px 18px 0;padding-bottom:env(safe-area-inset-bottom)}
+  .nav-item{min-height:44px}
+  .side-foot button{min-height:40px}
+  /* page header */
+  .topbar,[data-theme="light"] .topbar,.topbar.slim,[data-theme="light"] .topbar.slim{padding:14px 16px 6px;gap:8px;flex-wrap:wrap}
+  .topbar h2,.topbar.slim h2,[data-theme="light"] .topbar h2{font-size:20px;font-weight:700;color:var(--text);max-width:100%;overflow:visible;white-space:normal;line-height:1.25}
+  .subline,[data-theme="light"] .subline{padding:0 16px 4px}
+  .topbar .cp-sync{order:9;flex-basis:100%;font-size:13px}
+  .topbar .tabs.seg{order:9;flex-basis:100%;display:flex;overflow-x:auto;scrollbar-width:none}
+  .topbar .tabs.seg button{flex:1 0 auto}
+  .toolbar{padding:6px 16px 10px;mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent);-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)}
+  .toolbar:empty{display:none}
+  .content>.toolbar{padding-left:0}
+  .content{padding:6px 14px 28px}
+  .ghost-select,.toolbar .search,.tabs button{height:38px}
+  .btn{height:38px}.btn.small{height:36px;font-size:14px}
+  .list-more{min-width:40px;height:36px}
+  input,select,textarea,.input,.ghost-select,.toolbar .search input,.cp-search input{font-size:16px!important}   /* stops the iPhone zooming in on every field */
+  /* greeting */
+  .hero,[data-theme="light"] .hero{padding:16px;border-radius:18px;margin-top:4px}
+  .hero h1{font-size:23px}
+  .stats{gap:8px}
+  .stat,[data-theme="light"] .stat{padding:10px 12px;min-width:0}
+  .stat-label{white-space:nowrap;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+  .review-none{margin:12px 2px}
+  .review-head{flex-wrap:wrap;padding:14px 16px!important}
+  .review-head .seg{flex-basis:100%;flex-wrap:nowrap;overflow-x:auto;margin:0}
+  .review-row,[data-theme="light"] .review-row{padding:14px 16px}
+  /* lists and boards */
+  .row .dot{width:18px;height:18px;margin-top:1px;position:relative}
+  .row .dot::after{content:"";position:absolute;inset:-12px}
+  .board,[data-theme="light"] .board{padding:14px 0 10px;gap:12px}
+  .col{flex-basis:84vw}
+  .col:not(:has(.card)){order:9}   /* steps with nothing in them go last */
+  .col-head .list-more{height:28px}
+  /* boards: Copy needed, schedule, client, designer, Personal */
+  .cpwrap{padding:2px 0 24px}
+  .cp-bar{gap:10px;margin:4px 0 14px}
+  .cpick{flex:0 0 auto}
+  .cp-trig{height:40px;font-size:15px}
+  .cp-bar .search.cp-search{order:1;margin:0;flex:1 1 0;min-width:0;width:auto;height:40px;border-radius:12px}
+  .cp-filters{order:2;flex-basis:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-right:-14px;padding-right:14px}
+  .cp-fchip{flex:none;font-size:14px;height:36px;padding:0 13px}
+  .cp-pop{width:min(320px,calc(100vw - 28px));max-height:55dvh}
+  .cp-opt{min-height:44px}
+  .cp-stats{grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
+  .cp-stat{padding:10px 6px 10px 12px;border-radius:12px;min-width:0}
+  .cp-stat b{font-size:24px}
+  .cp-stat span{display:block;font-size:12px;line-height:1.25}
+  .cp-ghead{font-size:16px;min-height:44px;padding:8px 2px}
+  .cprow,.cprow.prf{grid-template-columns:34px minmax(0,1fr) auto;gap:10px 12px;padding:14px;border-radius:14px;align-items:start}
+  .cp-logo .logo-tile{width:34px!important;height:34px!important}
+  .cp-main{grid-column:2/4;min-width:0}
+  .cp-name{font-size:15px;overflow-wrap:anywhere}
+  .cp-dates{grid-column:1/3;gap:18px;align-self:center}
+  .cp-dates i{font-size:12px}.cp-dates b{font-size:14px}
+  .cp-chip{grid-column:3;justify-self:end;align-self:center;font-size:13px;padding:4px 10px}
+  .cp-acts{grid-column:1/-1;display:flex;gap:8px;flex-wrap:nowrap}
+  .cp-acts:empty{display:none}
+  .cp-acts .btn{flex:1 1 0;height:40px;padding:0 8px;font-size:14px;min-width:0;border:1px solid var(--line)}
+  .cprow.prf .cp-dates{grid-column:2}
+  .cprow.prf .cp-dates:empty{display:none}
+  .cprow.prf .cp-dates>div{display:flex;gap:6px;align-items:baseline}
+  .cprow.prf .cp-acts{display:none}
+  .cprow.prf .pcheck{width:24px;height:24px;margin-top:0}
+  /* task view: full screen */
+  .drawer{inset:0;max-width:none;border-radius:0;padding-top:env(safe-area-inset-top)}
+  .drawer-head,.drawer .drawer-head{flex-wrap:wrap;gap:8px;padding:12px 14px}
+  .drawer-head .status-btn{order:0;margin-right:auto}
+  .drawer-head .crumb{order:5;flex-basis:100%;margin:0}
+  .drawer-head>.crumb:first-child{order:0;flex:1 1 0;margin-right:auto}
+  .drawer-head .xm{display:none}
+  .drawer-head .x-more{display:inline-flex}
+  .drawer-head .x-close{margin-left:0}
+  .drawer-cols>.drawer-body{padding:8px 16px 20px}
+  .t-main>*:not(.banner),.drawer .section-title,.drawer .t-main>.name-row,.drawer .t-main>.fields,.drawer .t-main>.main-links,.drawer .t-main>.next-row,.drawer .t-main>.tag-row,.drawer .t-main>.fld,.drawer .t-main>.fld-cap,.drawer .t-main>.more-toggle,.drawer .t-main>.more-box,.drawer .t-main>.preview,.drawer .t-main>.doc,.drawer .t-main>.props,.drawer .t-main>textarea{margin-left:0}
+  .show-more{width:100%;margin-left:0}
+  .sico{position:static;transform:none}
+  .title-top,.ptitle-input{font-size:19px!important}
+  .t-side{padding:18px 16px 32px}
+  .time-pair{flex-wrap:nowrap}.time-pair input{min-width:0;flex:1}
+  .fields{gap:14px}
+  /* windows */
+  .modal-bg{padding:12px;align-items:end}
+  .modal{max-height:88dvh;padding:20px 18px calc(18px + env(safe-area-inset-bottom))}
+  .modal-bg:has(.finder){align-items:start}
+  .finder{margin-top:0;padding:8px}
+  .fres a{min-height:44px}.fres .ft{white-space:normal}
+  .popover button{min-height:44px;font-size:15px}
+  .popover{max-width:calc(100vw - 16px)}
+  /* Performance and Dashboard */
+  .perf .ptiles{grid-template-columns:1fr 1fr;gap:10px}
+  .perf .ptile{padding:14px}.perf .ptile b{font-size:22px}
+  .perf .ptabs{overflow-x:auto;scrollbar-width:none}.perf .ptabs button{flex:none;font-size:15px;padding:10px 12px}
+  .perf .ppick,.perf .pbar{flex-wrap:wrap}.perf .ppick .seg{overflow-x:auto;max-width:100%;scrollbar-width:none;display:flex}
+  .perf .ppick .seg button{flex:none}
+  .panel{min-width:0}
+  .kbd{display:none}
+}
+@media (max-width:420px){.perf .ptiles{grid-template-columns:1fr}}
+.cp-stat{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start}
+.cp-trig .caret,.status-btn .caret{align-self:center;width:14px;height:14px;line-height:0;margin:0}
+/* one arrow only on dropdown buttons */
+.status-btn .caret::after,.cp-trig .caret::after{content:none;display:none}
+@media (max-width:900px){
+  .cp-acts{flex-wrap:wrap}
+  .cp-acts .btn{flex:1 1 auto;padding:0 12px}
+  .topbar:has([data-pf]) h2{flex-basis:100%}.topbar:has([data-pf]) .spacer{display:none}
+}
+.drawer-head .status-btn .caret{font-size:0}
+/* boards on a computer: full-width task name, then dates and buttons on one aligned line */
+@media (min-width:901px){
+  .cprow:not(.prf){grid-template-columns:44px minmax(0,1fr) auto auto;gap:10px 16px;padding:16px 18px}
+  .cprow:not(.prf) .cp-logo{grid-row:1/3;align-self:start}
+  .cprow:not(.prf) .cp-main{grid-column:2/4;grid-row:1;min-width:0}
+  .cprow:not(.prf) .cp-chip{grid-column:4;grid-row:1;justify-self:end;align-self:start}
+  .cprow:not(.prf) .cp-dates{grid-column:2;grid-row:2;gap:24px;align-self:center}
+  .cprow:not(.prf) .cp-dates>div{display:flex;gap:7px;align-items:baseline}
+  .cprow:not(.prf) .cp-dates b{font-size:14.5px}
+  .cprow:not(.prf) .cp-acts{grid-column:3/5;grid-row:2;flex-wrap:nowrap;justify-self:end}
+  .cp-acts .btn.ghost{border-color:var(--line)}
+  .toolbar>.tabs:last-child{margin-left:auto}
+}
+@media (max-width:900px){.subline:has(a.ext){flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.subline:has(a.ext)>*{flex:none}}
