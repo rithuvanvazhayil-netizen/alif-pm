@@ -659,10 +659,11 @@ async function updateTask(id, patch, opts = {}) {
   const newer = (k) => (latestEdit.get(id + ':' + k) || 0) > mine;
   S.saving++; setSaved();
   if (!opts.noRender) scheduleRender();
-  const { data, error } = await sb.from('tasks').update(patch).eq('id', id).select().maybeSingle();
+  const { data, error } = !isAdmin() && 'assignees' in patch && Object.keys(patch).length === 1 ? await saveAssignees(id, patch.assignees)
+    : await sb.from('tasks').update(patch).eq('id', id).select().maybeSingle();
   S.saving--;
   if (error || !data) {
-    S.saveError = error ? errMsg(error) : 'This task no longer exists.';
+    S.saveError = error ? errMsg(error) : isAdmin() ? 'This task no longer exists.' : 'This task is no longer yours.';
     if (opts.keepLocal && error) {
       // keep what the person typed on screen and in memory; retry automatically
       S.dirty.set(id, { ...(S.dirty.get(id) || {}), ...patch });
@@ -686,6 +687,16 @@ async function updateTask(id, patch, opts = {}) {
   return true;
 }
 
+// The database hides other people's tasks from designers, so a task they give away (or create for someone else) cannot be read back.
+async function saveAssignees(id, people) {
+  const { error } = await sb.rpc('assign_task', { target: id, people }); if (error) return { data: null, error };
+  const was = getTask(id); if (was && !mineOnly({ ...was, assignees: people })) return { data: { ...was, assignees: people }, error: null };
+  return sb.from('tasks').select('*').eq('id', id).maybeSingle();
+}
+async function insertTask(row) {
+  if (mineOnly(row)) return sb.from('tasks').insert(row).select().single();
+  const { error } = await sb.from('tasks').insert(row); return { data: null, error };
+}
 async function setStatus(id, status, opts = {}) {
   const t = getTask(id); if (!t || t.status === status) return false;
   const why = opts.force ? '' : blockedMove(t, status); if (why) { toast(why, { error: true }); return false; }
@@ -2227,7 +2238,7 @@ async function bulkAssign(ids, pid) {
   let ok = true;
   for (const t of rows) {
     const assignees = pid === 'none' ? [] : [...new Set([...t.assignees, pid])];
-    const { error } = await sb.from('tasks').update({ assignees }).eq('id', t.id);
+    const { error } = isAdmin() ? await sb.from('tasks').update({ assignees }).eq('id', t.id) : await saveAssignees(t.id, assignees);
     if (error) { ok = false; toast(errMsg(error), { error: true }); break; }
     const n = { ...t, assignees };
     if (!mineOnly(n)) { S.tasks.delete(t.id); S.archived.delete(t.id); } else S.tasks.has(t.id) ? S.tasks.set(t.id, n) : S.archived.set(t.id, n);
@@ -2242,8 +2253,9 @@ async function duplicateTask(id) {
     label_ids: t.label_ids || [],
     send_at: t.send_at, send_time_set: t.send_time_set, due_at: t.due_at, priority: t.priority, assignees: t.assignees,
     copy_doc_url: t.copy_doc_url, figma_url: t.figma_url, description: t.description };
-  const { data, error } = await sb.from('tasks').insert(row).select().single();
+  const { data, error } = await insertTask(row);
   if (error) { toast(errMsg(error), { error: true }); return; }
+  if (!data) { toast('Duplicated'); return; }
   S.tasks.set(data.id, data); openTask(data.id); toast('Duplicated. Rename it and set the date.');
 }
 
@@ -2293,10 +2305,10 @@ async function quickAdd(form) {
   if (S.route.page === 'mine') row.assignees = [S.me.id];
   else if (S.f.who && S.f.who !== 'none') row.assignees = [S.f.who];
   const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
-  const { data, error } = await sb.from('tasks').insert(row).select().single();
+  const { data, error } = await insertTask(row);
   btn.disabled = false;
   if (error) { toast(errMsg(error), { error: true }); return; }
-  S.tasks.set(data.id, data);
+  if (data) S.tasks.set(data.id, data);
   render();
   S.qaddDraft = '';
   const again = document.querySelector(`[data-qform="${CSS.escape(ctx)}"] input[name=title]`); if (again) { again.value = ''; again.focus(); }
@@ -2920,9 +2932,9 @@ function newTaskModal() {
       category: fd.get('category') || null };
     if (!typeOf(row.type).needs_design && statusOf(row.status).design_only) row.status = 'upload_to_klaviyo';
     const why = blockedMove(row, row.status); if (why) return why;
-    const { data, error } = await sb.from('tasks').insert(row).select().single();
+    const { data, error } = await insertTask(row);
     if (error) throw error;
-    if (mineOnly(data)) { S.tasks.set(data.id, data); openTask(data.id); } else { render(); toast('Task created'); }
+    if (data) { S.tasks.set(data.id, data); openTask(data.id); } else { render(); toast('Task created'); }
   });
 }
 
