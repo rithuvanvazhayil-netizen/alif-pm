@@ -63,6 +63,7 @@ function flowFor(task) {
 // LTV Lab design emails: only the admin can take one past internal review (the database enforces this too)
 const REVIEW = 'internal_review';
 const CLIENT = 'client_review';
+const UPLOAD = 'upload_to_klaviyo';
 const READY = 'ready_to_schedule';   // uploaded to Klaviyo as a draft, not yet scheduled (main-brand campaigns only)
 // where the admin reviews: LTV Lab = Internal review; main brands = Design completed (the designer finishing it is the cue)
 const gateKey = (task) => (brandOf(task.brand_id)?.brand_group === 'ltv' ? REVIEW : typeOf(task.type).needs_design ? 'design_completed' : null);
@@ -86,6 +87,10 @@ function blockedMove(task, status) {
 }
 const toReview = () => [...S.tasks.values()].filter((t) => isReviewable(t) && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
+// emails and SMS still to be uploaded as drafts: the same list the upload syncs work from (they skip ZZ test brands too)
+const toUpload = () => [...S.tasks.values()].filter((t) => { const b = brandOf(t.brand_id); return t.status === UPLOAD && !t.archived && !b?.archived && !b?.name.startsWith('ZZ'); })
+  .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
+const platformOf = (b) => (b?.name === 'Femfuelz' ? 'Omnisend' : 'Klaviyo');
 // emails and SMS the admin has to send to the client, soonest send first
 const withClient = () => [...S.tasks.values()].filter((t) => t.status === CLIENT && !t.archived && !brandOf(t.brand_id)?.archived)
   .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
@@ -714,7 +719,7 @@ function parseRoute() {
   const [path, task] = raw.split('/t/');
   const home = isAdmin() ? 'today' : 'mine';   // designers land on their own tasks
   const [page, id] = (path || home).split('/');
-  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'performance', 'copy', 'work', 'sched', 'client', 'review', 'personal'];
+  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'performance', 'copy', 'work', 'sched', 'client', 'review', 'upload', 'personal'];
   S.route = { page: pages.includes(page) ? page : home, id: id || null, task: task || null };
 }
 const basePath = () => '#/' + S.route.page + (S.route.id ? '/' + S.route.id : '');
@@ -1205,6 +1210,7 @@ const ICON_SUN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" str
 // sidebar icons
 const svg = (d) => `<svg class="nav-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const NAV_IC = {
+  upload: svg('<path d="M8 10.5V3M5 5.8L8 2.8l3 3"/><path d="M3 10.5v2a1 1 0 001 1h8a1 1 0 001-1v-2"/>'),
   lock: svg('<rect x="3.5" y="7" width="9" height="6.500" rx="1.500"/><path d="M5.500 7V5.500a2.500 2.500 0 015 0V7"/>'),
   soon: svg('<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>'),
   mine: svg('<circle cx="8" cy="5.4" r="2.7"/><path d="M3 13.5c.6-2.7 2.6-4 5-4s4.4 1.3 5 4"/>'),
@@ -1503,7 +1509,7 @@ document.addEventListener('click', async (e) => {
 });
 
 // ---- copy needed (admin only): every email whose copy is still to be written, across all brands
-const cpS = () => S.route.page === 'review' ? (S.rv ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'client' ? (S.cl ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'sched' ? (S.sc ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'work' ? (S.wk ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : (S.cp ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false });
+const cpS = () => S.route.page === 'upload' ? (S.up ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'review' ? (S.rv ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'client' ? (S.cl ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'sched' ? (S.sc ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : S.route.page === 'work' ? (S.wk ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false }) : (S.cp ||= { brands: new Set(), type: '', open: new Set(['overdue', 'today', 'week', 'later']), pick: false });
 const cpMain = (t) => { const b = brandOf(t.brand_id); return b && !b.archived && (b.brand_group || 'main') === 'main'; };   // LTV Lab brands get no copy from us
 const cpAll = () => [...S.tasks.values()].filter((t) => t.status === COPY && !t.archived && cpMain(t));
 const cpCount = () => cpAll().length;
@@ -1544,14 +1550,14 @@ async function wkLoad() {
   wkLoad.busy = true;
   try {
     const rows = await fetchAll(() => sb.from('activity').select('id,task_id,detail,created_at').eq('kind', 'status').gte('created_at', new Date(k).toISOString()).order('id'));
-    const m = new Map(), m2 = new Map(), m3 = new Map(), m4 = new Map(); const pos = (key) => statusOf(key).position;
+    const m = new Map(), m2 = new Map(), m3 = new Map(), m4 = new Map(), m5 = new Map(); const pos = (key) => statusOf(key).position;
     for (const { task_id, detail: d, created_at } of rows) {
       if (!d?.from || !d.to || pos(d.to) <= pos(d.from)) continue;   // only a step forward counts, not work sent back
       const put = (map) => { if (!map.has(task_id) || map.get(task_id) < created_at) map.set(task_id, created_at); };
-      const tk = S.tasks.get(task_id); if (tk && d.from === gateKey(tk)) put(m4); if (d.from === 'design_needed') put(m); if (d.from === READY) put(m2); if (d.from === CLIENT) put(m3);
+      const tk = S.tasks.get(task_id); if (tk && d.from === gateKey(tk)) put(m4); if (d.from === 'design_needed') put(m); if (d.from === UPLOAD) put(m5); if (d.from === READY) put(m2); if (d.from === CLIENT) put(m3);
     }
-    S.wkAct = { k, at: Date.now(), m, m2, m3, m4 };
-  } catch { S.wkAct = { k, at: Date.now(), m: S.wkAct?.m || new Map(), m2: S.wkAct?.m2 || new Map(), m3: S.wkAct?.m3 || new Map(), m4: S.wkAct?.m4 || new Map() }; }
+    S.wkAct = { k, at: Date.now(), m, m2, m3, m4, m5 };
+  } catch { S.wkAct = { k, at: Date.now(), m: S.wkAct?.m || new Map(), m2: S.wkAct?.m2 || new Map(), m3: S.wkAct?.m3 || new Map(), m4: S.wkAct?.m4 || new Map(), m5: S.wkAct?.m5 || new Map() }; }
   finally { wkLoad.busy = false; }
   scheduleRender();
 }
@@ -1608,20 +1614,32 @@ function rvRow(t, done) {
     <div class="cp-acts">${done ? '' : `${next ? `<button class="btn small primary" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}" title="Moves it to ${esc(statusOf(next).label)}">Approve</button>` : ''}${clientLink(t)}<button class="btn small ghost" data-act="needsChanges" data-id="${t.id}" title="Sends it back to the designer">Needs changes</button>`}</div>
   </div>`;
 }
+function upRow(t, done) {
+  const b = brandOf(t.brand_id); const u = schedUrgency(t); const next = nextStatus(t); const pf = platformOf(b);
+  const chip = done ? ['ok', 'Uploaded'] : [u.cls === 'late' ? (u.label === 'Overdue' ? 'late' : 'today') : u.cls === 'soon' ? 'soon' : '', u.label];
+  const fig = typeOf(t.type).needs_design ? safeUrl(t.figma_url) : ''; const doc = safeUrl(t.copy_doc_url); const acc = safeUrl(done ? t.klaviyo_url : b?.klaviyo_url);
+  return `<div class="cprow ${done ? 'isdone' : ''}" data-cp-open="${t.id}">
+    <div class="cp-logo">${brandLogo(b, 40)}</div>
+    <div class="cp-main"><b class="cp-name">${esc(cleanTitle(t))}</b><span class="cp-sub"><span class="cp-brand">${esc(b?.name || '')}</span>${cpTag(cpKind(t))}<span class="cp-tag grey">${pf}</span></span></div>
+    <div class="cp-dates"><div><i>Sends</i><b>${esc(schedSend(t) || 'No date')}</b></div></div>
+    <span class="cp-chip ${chip[0]}">${esc(chip[1])}</span>
+    <div class="cp-acts">${done ? '' : `${next ? `<button class="btn small primary" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}" title="You uploaded it. Moves it to ${esc(statusOf(next).label)}">Mark uploaded</button>` : ''}`}${fig ? `<a class="btn small" href="${esc(fig)}" target="_blank" rel="noopener">Figma ↗</a>` : ''}${doc ? `<a class="btn small ${fig ? 'ghost' : ''}" href="${esc(doc)}" target="_blank" rel="noopener">Copy doc ↗</a>` : ''}${acc ? `<a class="btn small ghost" href="${esc(acc)}" target="_blank" rel="noopener">${pf} ↗</a>` : ''}</div>
+  </div>`;
+}
 function copyPage(mode) {
-  const work = mode === 'work', client = mode === 'client', review = mode === 'review', sched = mode === 'sched' || client || review;
-  const grpName = review ? (S.reviewGroup || '') : ''; const inGrp = (t) => !grpName || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === grpName;
-  const doneKey = review ? 'm4' : client ? 'm3' : 'm2';
+  const work = mode === 'work', client = mode === 'client', review = mode === 'review', upload = mode === 'upload', sched = mode === 'sched' || client || review || upload;
+  const grpName = review || upload ? (S.reviewGroup || '') : ''; const inGrp = (t) => !grpName || (brandOf(t.brand_id)?.brand_group === 'ltv' ? 'ltv' : 'main') === grpName;
+  const doneKey = upload ? 'm5' : review ? 'm4' : client ? 'm3' : 'm2';
   const c = cpS(); const t0 = dayStart(new Date()); const wk = addDays(t0, 7);
   const cq = (c.q || '').trim().toLowerCase(); const bf = (t) => inGrp(t) && (!c.brands.size || c.brands.has(t.brand_id)) && (!c.type || cpKind(t) === c.type) && (!cq || (t.title + ' ' + (brandOf(t.brand_id)?.name || '')).toLowerCase().includes(cq));
   const cmp = (a, b) => ((dueDate(a)?.getTime() ?? 9e15) - (dueDate(b)?.getTime() ?? 9e15)) || ((sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15)) || ((a.category === 'flow') - (b.category === 'flow'));
-  const open = (work ? wkOpen() : review ? toReview() : client ? withClient() : sched ? toSchedule() : cpAll()).filter(bf).sort(sched ? (a, b) => (sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15) : cmp);
+  const open = (work ? wkOpen() : upload ? toUpload() : review ? toReview() : client ? withClient() : sched ? toSchedule() : cpAll()).filter(bf).sort(sched ? (a, b) => (sendDate(a)?.getTime() ?? 9e15) - (sendDate(b)?.getTime() ?? 9e15) : cmp);
   const day = (t) => (sched ? (sendDate(t) ? dayStart(sendDate(t)) : null) : dueDate(t));
   const g = { overdue: open.filter((t) => day(t) && day(t) < t0), today: open.filter((t) => day(t) && +day(t) === +t0), week: open.filter((t) => day(t) && day(t) > t0 && day(t) <= wk) };
   g.later = open.filter((t) => !day(t) || day(t) > wk);
   const since = Date.now() - 7 * 864e5;
   const doneL = (work ? [...S.tasks.values()].filter((t) => wkMine(t) && S.wkAct?.m.has(t.id) && wkPast(t, 'design_needed'))
-    : sched ? [...S.tasks.values()].filter((t) => !t.archived && S.wkAct?.[doneKey]?.has(t.id) && wkPast(t, review ? gateKey(t) : client ? CLIENT : READY))
+    : sched ? [...S.tasks.values()].filter((t) => !t.archived && S.wkAct?.[doneKey]?.has(t.id) && wkPast(t, upload ? UPLOAD : review ? gateKey(t) : client ? CLIENT : READY))
     : [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= since && cpMain(t))).filter(bf)
     .sort((a, b) => sched ? new Date(S.wkAct?.[doneKey].get(b.id)) - new Date(S.wkAct?.[doneKey].get(a.id)) : work ? new Date(S.wkAct?.m.get(b.id)) - new Date(S.wkAct?.m.get(a.id)) : new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
   const mineIds = (work || sched) ? new Set([...open, ...doneL].map((t) => t.brand_id)) : null;
@@ -1629,7 +1647,7 @@ function copyPage(mode) {
   const sel = [...c.brands].map((id) => brandOf(id)).filter(Boolean);
   const trig = !sel.length ? '<span class="cp-all">All brands</span>' : `<span class="cp-stack">${sel.slice(0, 3).map((b) => brandLogo(b, 22)).join('')}</span><span>${sel.length === 1 ? esc(sel[0].name) : sel.length + ' brands'}</span>`;
   const stat = (n, l, cls, k) => `<button class="cp-stat ${cls}" data-cp="jump" data-k="${k}"><b>${n}</b><span>${l}</span></button>`;
-  const grp = (k, title, list, cls, isDone) => { const o = c.open.has(k); return `<section class="cpgrp ${cls}" id="cpg-${k}"><button class="cp-ghead" data-cp="grp" data-k="${k}"><span class="cp-dot"></span><span class="chev ${o ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o ? (list.length ? list.map((t) => (review ? rvRow : client ? clRow : sched ? scRow : work ? wkRow : cpRow)(t, isDone)).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`; };
+  const grp = (k, title, list, cls, isDone) => { const o = c.open.has(k); return `<section class="cpgrp ${cls}" id="cpg-${k}"><button class="cp-ghead" data-cp="grp" data-k="${k}"><span class="cp-dot"></span><span class="chev ${o ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o ? (list.length ? list.map((t) => (upload ? upRow : review ? rvRow : client ? clRow : sched ? scRow : work ? wkRow : cpRow)(t, isDone)).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`; };
   const typeChip = (k, label, col) => `<button class="cp-fchip ${c.type === k ? 'on' : ''}" style="--c:${col}" data-cp="type" data-v="${k}">${label}</button>`;
   return `<div class="cpwrap">
     <div class="cp-bar"><div class="cpick"><button class="cp-trig ${sel.length ? 'set' : ''}" data-cp="pick">${trig}<span class="caret">▾</span></button>
@@ -1638,16 +1656,16 @@ function copyPage(mode) {
       <div class="cp-filters">${typeChip('', 'All types', '#71717a')}${typeChip('campaign', 'Campaign', CP_TYPES.campaign[1])}${typeChip('flow', 'Flow', CP_TYPES.flow[1])}${typeChip('plain', 'Plain text', CP_TYPES.plain[1])}</div>
       <label class="search cp-search">${ICON.search}<input placeholder="Search" data-cp-find data-keep="cpfind" aria-label="Search this page" value="${esc(c.q || '')}"></label></div>
     <div class="cp-stats">${stat(g.overdue.length, sched ? 'Past send date' : 'Overdue', 'red', 'overdue')}${stat(g.today.length, sched ? 'Sends today' : 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, work || sched ? 'Done this week' : 'Done in 7 days', 'ok', 'done')}</div>
-    ${grp('overdue', sched ? 'Past send date' : 'Overdue', g.overdue, 'red')}${grp('today', sched ? 'Sends today' : 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', review ? 'Done · approved this week' : client ? 'Done · client approved this week' : sched ? 'Done · scheduled this week' : work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
+    ${grp('overdue', sched ? 'Past send date' : 'Overdue', g.overdue, 'red')}${grp('today', sched ? 'Sends today' : 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', upload ? 'Done · uploaded this week' : review ? 'Done · approved this week' : client ? 'Done · client approved this week' : sched ? 'Done · scheduled this week' : work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
   </div>`;
 }
 document.addEventListener('change', (e) => {
-  const t = e.target; if (!['copy', 'work', 'sched', 'client', 'review'].includes(S.route.page)) return; const c = cpS();
+  const t = e.target; if (!['copy', 'work', 'sched', 'client', 'review', 'upload'].includes(S.route.page)) return; const c = cpS();
   if (t.matches?.('[data-cp-brand]')) { const id = t.dataset.cpBrand; if (!id) c.brands.clear(); else if (t.checked) c.brands.add(id); else c.brands.delete(id); render(); }
 });
 document.addEventListener('input', (e) => { const t = e.target; if (t.matches?.('[data-cp-find]')) { cpS().q = t.value; scheduleRender(); return; } if (t.matches?.('[data-cp-q]')) { cpS().bq = t.value; const q = t.value.trim().toLowerCase(); document.querySelectorAll('.cp-opt[data-nm]').forEach((l) => { l.style.display = !q || l.dataset.nm.includes(q) ? '' : 'none'; }); } });
 document.addEventListener('click', async (e) => {
-  if (!['copy', 'work', 'sched', 'client', 'review'].includes(S.route.page)) return; const c = cpS();
+  if (!['copy', 'work', 'sched', 'client', 'review', 'upload'].includes(S.route.page)) return; const c = cpS();
   const el = e.target.closest('[data-cp]');
   if (!el) {
     if (c.pick && !e.target.closest('.cpick')) { c.pick = false; render(); return; }
@@ -1835,7 +1853,7 @@ function finder() {
   const q = document.getElementById('fq'); q.focus();
   const admin = isAdmin();
   const pages = [['Due soon', '#/today', NAV_IC.soon], ['My tasks', '#/mine', NAV_IC.mine], ['All tasks', '#/all', NAV_IC.all]]
-    .concat(admin ? [['Emails to review', '#/review', NAV_IC.check], ['Copy needed', '#/copy', NAV_IC.all], ['Client review', '#/client', NAV_IC.soon], ['Emails to schedule', '#/sched', NAV_IC.soon], ['Dashboard', '#/dashboard', NAV_IC.dashboard], ['Performance', '#/performance', NAV_IC.dashboard], ['Brands, links & tools', '#/brands', NAV_IC.brands], ['Team', '#/team', NAV_IC.team]]
+    .concat(admin ? [['Emails to review', '#/review', NAV_IC.check], ['Copy needed', '#/copy', NAV_IC.all], ['Client review', '#/client', NAV_IC.soon], ['Emails to upload', '#/upload', NAV_IC.upload], ['Emails to schedule', '#/sched', NAV_IC.soon], ['Dashboard', '#/dashboard', NAV_IC.dashboard], ['Performance', '#/performance', NAV_IC.dashboard], ['Brands, links & tools', '#/brands', NAV_IC.brands], ['Team', '#/team', NAV_IC.team]]
       .concat(S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => [p.name + ' · work', '#/work/' + p.id, NAV_IC.mine])) : [['My dashboard', '#/work', NAV_IC.dashboard]])
     .concat(S.mine ? [['Personal Tasks', '#/personal', NAV_IC.lock], ['Agency toolkit', '#/personal/toolkit', NAV_IC.tool]] : []);
   let old = []; let oldFor = ''; let timer = null;
@@ -2364,6 +2382,10 @@ const navOrder = (items) => {
     const q = ['review', 'copy', 'client', 'sched']; saved = saved.filter((k) => !q.includes(k));
     const at = saved.indexOf('mine'); saved.splice(at < 0 ? 0 : at + 1, 0, ...q); localStorage.setItem('pm.navorder', JSON.stringify(saved));
   }
+  // same for "Emails to upload": it goes just above Emails to schedule, keeping the rest of a dragged order
+  if (saved.length && !saved.includes('upload')) {
+    const at = saved.indexOf('sched'); saved.splice(at < 0 ? saved.length : at, 0, 'upload'); localStorage.setItem('pm.navorder', JSON.stringify(saved));
+  }
   const rank = (k) => { const i = saved.indexOf(k); return i < 0 ? 999 : i; };
   return items.filter(([, h]) => h).map(([k, h], i) => [k, h, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[2] - b[2])
     .map(([k, h]) => h.replace('<div class="nav-row', `<div draggable="true" data-nk="${k}" class="nav-row`)).join('');
@@ -2415,6 +2437,7 @@ function renderSide() {
         ['review', isAdmin() ? nav('#/review', 'Emails to review', toReview().length || '', r.page === 'review', NAV_IC.check) : ''],
         ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
         ['client', isAdmin() ? nav('#/client', 'Client review', withClient().length || '', r.page === 'client', NAV_IC.soon) : ''],
+        ['upload', isAdmin() ? nav('#/upload', 'Emails to upload', toUpload().length || '', r.page === 'upload', NAV_IC.upload) : ''],
         ['sched', isAdmin() ? nav('#/sched', 'Emails to schedule', toSchedule().length || '', r.page === 'sched', NAV_IC.soon) : ''],
         ['all', nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)],
         ['personal', S.mine ? nav('#/personal', 'Personal Tasks', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : '']
@@ -2549,6 +2572,11 @@ function renderMain() {
     if (!isAdmin()) { go('#/mine'); return; }
     paint(top, `<div class="topbar">${menu}<h2>Emails to review</h2><span class="spacer"></span><span class="tabs seg">${[['', 'All'], ['main', 'Main brands'], ['ltv', 'LTV Lab']].map(([k, l]) => `<button data-rgroup="${k}" class="${(S.reviewGroup || '') === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>`);
     wkLoad(); paint(content, copyPage('review')); return;
+  }
+  if (r.page === 'upload') {
+    if (!isAdmin()) { go('#/mine'); return; }
+    paint(top, `<div class="topbar">${menu}<h2>Emails to upload</h2><span class="spacer"></span><span class="tabs seg">${[['', 'All'], ['main', 'Main brands'], ['ltv', 'LTV Lab']].map(([k, l]) => `<button data-rgroup="${k}" class="${(S.reviewGroup || '') === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>`);
+    wkLoad(); paint(content, copyPage('upload')); return;
   }
   if (r.page === 'sched') {
     if (!isAdmin()) { go('#/mine'); return; }
