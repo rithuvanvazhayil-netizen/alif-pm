@@ -722,7 +722,6 @@ button.qlink { background: var(--panel); cursor: pointer; font: inherit; font-si
 .review-row .rt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review-row .rw { color: var(--muted); font-size: 13px; flex: none; }
 .review-row .rw.late { color: #e5484d; }
-.review-badge { font-style: normal; font-size: 11px; font-weight: 700; line-height: 17px; min-width: 17px; padding: 0 5px; margin-left: 6px; border-radius: 9px; background: #e93d82; color: #fff; display: inline-block; text-align: center; }
 @media (max-width: 700px) { .review-row .rb { display: none; } }
 
 /* edit a task's Copy doc / Figma link right where the button is */
@@ -1352,7 +1351,6 @@ h1, h2, h3 { font-weight: 600; letter-spacing: 0; }
 :focus-visible{outline:2px solid #5b8def;outline-offset:2px}
 input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
 /* review box when empty */
-.review-none{display:flex;align-items:center;gap:10px;margin:14px 0 18px;color:var(--muted);font-size:14px}
 [data-theme="dark"] .review-box,[data-theme="dark"] .review-head{background:var(--panel)}
 [data-theme="dark"] .review-box{border:1px solid var(--line)}
 /* search on the boards */
