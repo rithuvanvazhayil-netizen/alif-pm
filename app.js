@@ -649,7 +649,7 @@ async function loadTaskExtras(id) {
     sb.from('activity').select('*').eq('task_id', id).order('created_at', { ascending: false }).limit(40),
   ]);
   if (S.route.task !== id || c.error || a.error) return;   // keep what is on screen if the read failed
-  S.comments = c.data; S.activity = a.data;
+  S.comments = c.data; S.activity = a.data; dcLatest(id);
   renderDrawerExtras();
 }
 
@@ -719,7 +719,7 @@ function parseRoute() {
   const [path, task] = raw.split('/t/');
   const home = isAdmin() ? 'today' : 'mine';   // designers land on their own tasks
   const [page, id] = (path || home).split('/');
-  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'performance', 'copy', 'work', 'sched', 'client', 'review', 'upload', 'personal'];
+  const pages = ['today', 'all', 'mine', 'brand', 'team', 'brands', 'dashboard', 'performance', 'copy', 'work', 'sched', 'client', 'review', 'upload', 'personal', 'check'];
   S.route = { page: pages.includes(page) ? page : home, id: id || null, task: task || null };
 }
 const basePath = () => '#/' + S.route.page + (S.route.id ? '/' + S.route.id : '');
@@ -1852,7 +1852,7 @@ function finder() {
   const bg = el.querySelector('.modal-bg'); bg.addEventListener('mousedown', (ev) => { S.downOnBackdrop = ev.target === ev.currentTarget; });
   const q = document.getElementById('fq'); q.focus();
   const admin = isAdmin();
-  const pages = [['Due soon', '#/today', NAV_IC.soon], ['My tasks', '#/mine', NAV_IC.mine], ['All tasks', '#/all', NAV_IC.all]]
+  const pages = [['Due soon', '#/today', NAV_IC.soon], ['My tasks', '#/mine', NAV_IC.mine], ['All tasks', '#/all', NAV_IC.all]].concat(dcShown() ? [['Check design', '#/check', NAV_IC.check]] : [])
     .concat(admin ? [['Emails to review', '#/review', NAV_IC.check], ['Copy needed', '#/copy', NAV_IC.all], ['Client review', '#/client', NAV_IC.soon], ['Emails to upload', '#/upload', NAV_IC.upload], ['Emails to schedule', '#/sched', NAV_IC.soon], ['Dashboard', '#/dashboard', NAV_IC.dashboard], ['Performance', '#/performance', NAV_IC.dashboard], ['Brands, links & tools', '#/brands', NAV_IC.brands], ['Team', '#/team', NAV_IC.team]]
       .concat(S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => [p.name + ' · work', '#/work/' + p.id, NAV_IC.mine])) : [['My dashboard', '#/work', NAV_IC.dashboard]])
     .concat(S.mine ? [['Personal Tasks', '#/personal', NAV_IC.lock], ['Agency toolkit', '#/personal/toolkit', NAV_IC.tool]] : []);
@@ -2386,6 +2386,10 @@ const navOrder = (items) => {
   if (saved.length && !saved.includes('upload')) {
     const at = saved.indexOf('sched'); saved.splice(at < 0 ? saved.length : at, 0, 'upload'); localStorage.setItem('pm.navorder', JSON.stringify(saved));
   }
+  // same for "Check design": just under My tasks
+  if (saved.length && !saved.includes('check')) {
+    const at = saved.indexOf('mine'); saved.splice(at < 0 ? 0 : at + 1, 0, 'check'); localStorage.setItem('pm.navorder', JSON.stringify(saved));
+  }
   const rank = (k) => { const i = saved.indexOf(k); return i < 0 ? 999 : i; };
   return items.filter(([, h]) => h).map(([k, h], i) => [k, h, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[2] - b[2])
     .map(([k, h]) => h.replace('<div class="nav-row', `<div draggable="true" data-nk="${k}" class="nav-row`)).join('');
@@ -2434,7 +2438,8 @@ function renderSide() {
         ['today', nav('#/today', 'Due soon', count(needsNow), r.page === 'today', NAV_IC.soon)],
         ['mine', nav('#/mine', 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)],
         ['work', !isAdmin() ? nav('#/work', 'My dashboard', wkCount(S.me.id) || '', r.page === 'work', NAV_IC.dashboard) : ''],
-        ['review', isAdmin() ? nav('#/review', 'Emails to review', toReview().length || '', r.page === 'review', NAV_IC.check) : ''],
+        ['check', dcShown() ? nav('#/check', 'Check design', '', r.page === 'check', NAV_IC.check) : ''],
+        ['review', isAdmin() ? nav('#/review', 'Emails to review', toReview().length || '', r.page === 'review', NAV_IC.desk) : ''],
         ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
         ['client', isAdmin() ? nav('#/client', 'Client review', withClient().length || '', r.page === 'client', NAV_IC.soon) : ''],
         ['upload', isAdmin() ? nav('#/upload', 'Emails to upload', toUpload().length || '', r.page === 'upload', NAV_IC.upload) : ''],
@@ -2445,7 +2450,7 @@ function renderSide() {
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
-    ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
+    ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only && !(dcOn() && /^email design check$/i.test(t.name))).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
     ${isAdmin() ? section('admin', 'Only you (admin)', nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard', NAV_IC.dashboard)
       + S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => nav('#/work/' + p.id, esc(p.name) + ' · work', wkCount(p.id) || '', r.page === 'work' && r.id === p.id, NAV_IC.mine)).join('')
       + nav('#/performance', 'Performance', S.perf?.flags?.length || '', r.page === 'performance', NAV_IC.dashboard)
@@ -2562,6 +2567,11 @@ function renderMain() {
   if (r.page === 'brands') {
     paint(top, `<div class="topbar">${menu}<h2>Brands, links &amp; tools</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newBrand">Add brand</button>' : ''}</div>`);
     paint(content, brandsPage()); return;
+  }
+  if (r.page === 'check') {
+    if (!dcShown()) { go('#/mine'); return; }
+    paint(top, `<div class="topbar">${menu}<h2>Check design</h2><span class="spacer"></span><span class="cp-sync">Find mistakes before you send it for review</span></div>`);
+    paint(content, '<div id="dc" class="dc"></div>'); dcMount(); return;
   }
   if (r.page === 'client') {
     if (!isAdmin()) { go('#/mine'); return; }
@@ -2804,6 +2814,8 @@ function renderDrawer() {
       <div class="section-title"><i class="sico">${ICON.image}</i>Design preview <span class="head-actions"><button class="btn small ghost" data-act="pickCover">${t.cover_path ? 'Replace' : 'Add image'}</button>${t.cover_path ? `<button class="btn small ghost" data-act="removeCover" data-id="${t.id}">Remove</button>` : ''}</span><input type="file" id="coverFile" accept="image/*" hidden></div>
       ${t.cover_path ? `<div class="preview">${coverUrl(t.cover_path) ? `<a href="${esc(coverUrl(t.cover_path))}" target="_blank" rel="noopener" title="Open full size"><img src="${esc(coverUrl(t.cover_path))}" alt="Design preview"></a>` : '<span>Loading preview…</span>'}</div>` : ''}
 
+      ${dcShown() && typeOf(t.type).needs_design && !t.archived ? dcTaskLine(t) : ''}
+
       <button class="more-toggle" data-act="moreDetails" aria-expanded="${S.moreOpen ? 'true' : 'false'}">${S.moreOpen ? '▾' : '▸'} More details</button>
       <div class="more-box" ${S.moreOpen ? '' : 'hidden'}>
         <div class="props">
@@ -2928,6 +2940,212 @@ function brandsPage() {
     <td>${[...S.tasks.values()].filter((t) => t.brand_id === b.id && t.status !== COPY && !isDone(t)).length}</td>
     <td style="text-align:right;white-space:nowrap"><button class="btn small ghost" data-act="editBrand" data-id="${b.id}">Edit</button><button class="btn small ghost" data-act="${b.archived ? 'unarchiveBrand' : 'archiveBrand'}" data-id="${b.id}">${b.archived ? 'Unarchive' : 'Archive'}</button><button class="btn small ghost danger" data-act="deleteBrand" data-id="${b.id}">Delete</button></td></tr>`).join('')}</table>${toolsBlock()}`;
 }
+
+// ---------------------------------------------------------------- design check
+// The designer adds the copy and the design; the "design-check" function compares them and lists real errors only.
+// Designers see it once the checker is switched on (its key is set in Supabase); admins see it as soon as the function exists.
+const dcOn = () => localStorage.getItem('pm.dcon') === '1';
+const dcShown = () => dcOn() || (isAdmin() && localStorage.getItem('pm.dcon') === '0');
+async function dcPing() {
+  const { data } = await sb.functions.invoke('design-check', { body: { ping: true } });
+  if (!data || localStorage.getItem('pm.dcon') === (data.on ? '1' : '0')) return;
+  localStorage.setItem('pm.dcon', data.on ? '1' : '0'); render();
+}
+const dcNew = (task) => ({ task: task || '', copy: '', files: [], products: [], busy: false, error: '', res: null, parts: [], done: new Set(), old: null, run: 0 });
+const dcS = () => (S.dc ||= dcNew(''));
+const DC_KIND = { missing: 'Missing', wrong_words: 'Wrong words', spelling: 'Spelling', fact: 'Wrong fact', product: 'Wrong product', image: 'Image', layout: 'Layout', brand: 'Wrong brand' };
+
+async function dcLatest(id) {
+  const { data, error } = await sb.from('design_checks').select('*').eq('task_id', id).order('created_at', { ascending: false }).limit(1);
+  if (error) return null;
+  S.dcLast ||= new Map(); const row = data[0] || null; const was = S.dcLast.get(id);
+  S.dcLast.set(id, row); if ((was?.id || null) !== (row?.id || null)) scheduleRender();
+  return row;
+}
+const dcWhen = (d) => { const x = new Date(d); return x.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + x.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true }).toUpperCase(); };
+function dcTaskLine(t) {
+  const c = S.dcLast?.get(t.id); const n = c?.issues?.length || 0;
+  return `<div class="dc-line"><span class="dc-dot ${c ? (n ? 'fix' : 'ok') : ''}"></span><span class="dc-line-t"><b>${c ? (n ? `${n} ${n === 1 ? 'issue' : 'issues'} found` : 'No issues found') : 'Design not checked yet'}</b>${c ? `<i>${esc(pname(c.checked_by))}, ${esc(dcWhen(c.created_at))}</i>` : ''}</span><a class="btn small" href="#/check/${t.id}">${c ? 'Open check' : 'Check design'}</a></div>`;
+}
+
+const dcTicks = (id) => { try { return new Set(JSON.parse(localStorage.getItem('pm.dcdone') || '{}')[id] || []); } catch { return new Set(); } };
+function dcSaveTicks(id, set) {
+  if (!id) return;
+  let all = {}; try { all = JSON.parse(localStorage.getItem('pm.dcdone') || '{}'); } catch { /* start again */ }
+  delete all[id]; all[id] = [...set]; const keys = Object.keys(all); for (const k of keys.slice(0, Math.max(0, keys.length - 40))) delete all[k];
+  localStorage.setItem('pm.dcdone', JSON.stringify(all));
+}
+
+function dcMount() {
+  const id = S.route.id || ''; const d = dcS();
+  if (id && id !== d.task && !d.busy) {
+    S.dc = { ...dcNew(id) };
+    dcLatest(id).then((row) => { if (row && S.dc.task === id && !S.dc.res && !S.dc.busy) { S.dc.old = row; S.dc.res = row; S.dc.done = dcTicks(row.id); dcDraw(); } });
+  }
+  const box = document.getElementById('dc'); if (box && (!box.firstChild || S.dc !== d)) dcDraw();
+}
+function dcTaskOptions(d) {
+  const list = [...S.tasks.values()].filter((t) => typeOf(t.type).needs_design && !isDone(t) && (t.id === d.task || t.assignees.includes(S.me.id) || isAdmin()) && (t.id === d.task || ['design_needed', 'internal_review', 'design_completed', CLIENT].includes(t.status)))
+    .sort((a, b) => String(a.send_at || '9999').localeCompare(String(b.send_at || '9999')));
+  return `<option value="">Choose the email</option>` + list.map((t) => `<option value="${t.id}" ${t.id === d.task ? 'selected' : ''}>${esc((brandOf(t.brand_id)?.name || '') + ' · ' + cleanTitle(t))}</option>`).join('');
+}
+function dcDraw() {
+  const box = document.getElementById('dc'); if (!box) return;
+  const d = dcS(); const t = getTask(d.task); const keep = document.activeElement?.id === 'dcCopy' ? document.activeElement.selectionStart : null;
+  const thumbs = (list, kind) => list.map((f, i) => `<span class="dc-thumb"><img src="${f.url}" alt="${kind === 'files' ? 'Design' : 'Product photo'} ${i + 1}"><button type="button" data-dc="drop" data-kind="${kind}" data-i="${i}" aria-label="Remove picture ${i + 1}" ${d.busy ? 'disabled' : ''}>✕</button></span>`).join('');
+  const small = d.files.some((f) => f.bmp.width < 700);
+  const doc = t ? safeUrl(copyLinkOf(t)) : '';
+  box.innerHTML = `
+    <section class="dc-card">
+      <label class="dc-lab" for="dcTask">Email <em>so the result is saved on its task</em></label>
+      <select id="dcTask" class="input" ${d.busy ? 'disabled' : ''}>${dcTaskOptions(d)}</select>
+      <div class="dc-two">
+        <div class="dc-col">
+          <div class="dc-lab">1. Design</div>
+          <button type="button" class="dc-drop ${d.files.length ? 'has' : ''}" data-dc="pick" ${d.busy ? 'disabled' : ''}>${d.files.length ? `<span class="dc-thumbs">${thumbs(d.files, 'files').replace(/<button/g, '<i role="button" tabindex="0"').replace(/<\/button>/g, '</i>')}</span><small>Add another picture</small>` : `${NAV_IC.images}<b>Paste, drop or choose the PNG</b><small>In Figma: right-click the email frame, Copy as PNG, then paste here</small>`}</button>
+          ${small ? '<p class="dc-hint warn">This picture is small, so tiny words may be missed. Export it from Figma at 2x.</p>' : ''}
+        </div>
+        <div class="dc-col">
+          <div class="dc-lab">2. Copy ${doc ? `<a href="${esc(doc)}" target="_blank" rel="noopener">Open copy doc ↗</a>` : ''}</div>
+          <textarea id="dcCopy" class="input" placeholder="Paste this email's copy from the Google Doc" ${d.busy ? 'disabled' : ''}></textarea>
+        </div>
+      </div>
+      ${d.products.length ? `<div class="dc-prods"><span class="dc-lab">Real product photos</span><span class="dc-thumbs">${thumbs(d.products, 'products')}</span></div>` : ''}
+      <input type="file" id="dcFile" accept="image/png,image/jpeg,image/webp" multiple hidden><input type="file" id="dcProd" accept="image/png,image/jpeg,image/webp" multiple hidden>
+      <div class="dc-go"><button type="button" class="btn primary" data-dc="run" ${d.busy ? 'disabled' : ''}>${d.busy ? 'Checking…' : d.res && !d.old ? 'Check again' : 'Check design'}</button>
+        ${d.products.length < 4 && !d.busy ? '<button type="button" class="btn ghost" data-dc="prod" title="Helps the check spot a wrong product, flavour or size">Add real product photo</button>' : ''}
+        ${d.busy ? '<span class="dc-wait" role="status">Reading every word. This takes about a minute.</span>' : ''}</div>
+      ${d.error ? `<p class="dc-err" role="alert">${esc(d.error)}</p>` : ''}
+    </section>
+    <div id="dcRes" aria-live="polite">${d.res && !d.busy ? dcResult(d) : ''}</div>`;
+  const ta = box.querySelector('#dcCopy'); ta.value = d.copy; if (keep !== null) { ta.focus(); ta.setSelectionRange(keep, keep); }
+  dcCrops();
+}
+// mark only the words that differ, so a small change is easy to see
+function dcDiff(text, other) {
+  const a = text.split(/(\s+)/); const b = other.split(/(\s+)/); if (!other || text === other) return esc(text);
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  const mid = a.slice(i, a.length - j).join(''); if (!mid.trim() || (!i && !j)) return esc(text);
+  return `${esc(a.slice(0, i).join(''))}<mark>${esc(mid)}</mark>${esc(a.slice(a.length - j).join(''))}`;
+}
+function dcResult(d) {
+  const list = d.res.issues || []; const n = list.length; const left = n - [...d.done].filter((i) => i < n).length; const no = d.res.could_not_check || [];
+  const head = !n ? ['ok', 'No issues found', no.length ? 'Look at the points below yourself, then send it for review.' : 'Have one last look yourself, then send it for review.']
+    : !left ? ['ok', 'All ticked off', 'Export the fixed design and check it one more time.'] : ['fix', `${left} ${left === 1 ? 'thing' : 'things'} to fix`, n === left ? 'Fix each one in Figma and tick it off.' : `${n - left} of ${n} done.`];
+  return `<section class="dc-res"><header class="dc-head ${head[0]}"><span class="dc-dot ${head[0]}"></span><div><h3>${head[1]}</h3><p>${head[2]}</p></div>${d.old ? `<small>Checked ${esc(dcWhen(d.old.created_at))}</small>` : ''}</header>
+    <ol class="dc-list">${list.map((x, i) => `<li class="${d.done.has(i) ? 'done' : ''}">
+      <button type="button" class="dc-tick" role="checkbox" aria-checked="${d.done.has(i)}" aria-label="Fixed: ${esc(x.where)}" data-dc="tick" data-i="${i}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.500 8.500l3 3 6-7"/></svg></button>
+      <div class="dc-body"><div class="dc-where"><b>${i + 1}. ${esc(x.where)}</b><span class="dc-kind">${DC_KIND[x.kind] || 'Fix'}</span></div>
+        <p class="dc-fix">${esc(x.fix || x.problem)}</p>
+        ${x.now || x.should_be ? `<dl class="dc-words">${x.now ? `<dt>Now</dt><dd class="was"><span>${dcDiff(x.now, x.should_be)}</span></dd>` : ''}${x.should_be ? `<dt>${x.now ? 'Change to' : 'Add'}</dt><dd class="to"><span>${dcDiff(x.should_be, x.now)}</span><button type="button" class="dc-copy" data-dc="copy" data-i="${i}">Copy</button></dd>` : ''}</dl>` : x.fix ? `<p class="dc-why">${esc(x.problem)}</p>` : ''}
+      </div>
+      ${d.parts.length ? `<button type="button" class="dc-crop" data-dc="zoom" data-i="${i}" aria-label="See this spot bigger"><canvas data-crop="${i}"></canvas></button>` : ''}</li>`).join('')}</ol>
+    ${no.length ? `<div class="dc-no"><b>Please check by eye</b><ul>${no.map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>` : ''}</section>`;
+}
+// the spot in the design where the issue is
+function dcSpot(x) {
+  const p = dcS().parts[Math.min(dcS().parts.length, Math.max(1, x.part)) - 1]; if (!p) return null;
+  const a = Math.min(x.top, x.bottom) / 1000; const b = Math.max(x.top, x.bottom) / 1000; const pad = p.bmp.width * 0.05; const min = p.bmp.width * 0.42;
+  let y = p.y + a * p.h - pad; let h = (b - a) * p.h + pad * 2;
+  if (h < min) { y -= (min - h) / 2; h = min; }
+  h = Math.min(h, p.bmp.height); y = Math.max(0, Math.min(p.bmp.height - h, y));
+  return { bmp: p.bmp, y, h };
+}
+function dcPaintSpot(cv, x, width) {
+  const s = dcSpot(x); if (!s) return;
+  cv.width = Math.min(width, s.bmp.width); cv.height = Math.round(s.h * cv.width / s.bmp.width);
+  cv.getContext('2d').drawImage(s.bmp, 0, s.y, s.bmp.width, s.h, 0, 0, cv.width, cv.height);
+}
+function dcCrops() { const d = dcS(); document.querySelectorAll('#dcRes canvas[data-crop]').forEach((cv) => dcPaintSpot(cv, d.res.issues[+cv.dataset.crop], 480)); }
+
+async function dcAdd(list, kind) {
+  const d = dcS(); if (d.busy) return;
+  const pics = [...list].filter((f) => f && /^image\/(png|jpe?g|webp)$/.test(f.type)); if (!pics.length) { d.error = 'That is not a picture. Use a PNG or JPG.'; dcDraw(); return; }
+  d.error = '';
+  for (const f of pics) {
+    if (kind === 'products' && d.products.length >= 4) break;
+    try { const bmp = await createImageBitmap(f); if (d.res && kind === 'files' && !d.fresh) { d.files.forEach((x) => URL.revokeObjectURL(x.url)); d.files = []; d.fresh = true; } d[kind].push({ bmp, url: URL.createObjectURL(f) }); }
+    catch { d.error = 'This picture could not be opened. Export it again from Figma as PNG.'; }
+  }
+  if (S.dc === d) dcDraw();
+}
+const dcJpg = async (bmp, y, h, w) => {
+  const c = document.createElement('canvas'); c.width = w; c.height = Math.max(1, Math.round(h * w / bmp.width));
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(bmp, 0, y, bmp.width, h, 0, 0, c.width, c.height);
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.9)); if (!blob) throw new Error('This picture is too big to read. Export it again at 2x.');
+  const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob); });
+  return url.slice(url.indexOf(',') + 1);
+};
+// Long designs are cut into overlapping parts so small words stay sharp.
+function dcParts(files) {
+  for (let tall = 1.1; ; tall *= 1.25) {
+    const out = [];
+    for (const { bmp } of files) {
+      const h = bmp.width * tall; const step = h - bmp.width * 0.12;
+      for (let y = 0; ; y += step) { const hh = Math.min(h, bmp.height - y); out.push({ bmp, y, h: hh }); if (y + hh >= bmp.height - 1) break; }
+    }
+    if (out.length <= 24 || tall > 6) return out.slice(0, 24);
+  }
+}
+async function dcRun() {
+  const d = dcS(); if (d.busy) return;
+  const say = (m) => { d.error = m; dcDraw(); };
+  if (!d.files.length) return say('Add the design first.');
+  if (d.copy.trim().length < 40) return say('Paste the copy first.');
+  d.busy = true; d.error = ''; dcDraw();
+  try {
+    const parts = dcParts(d.files);
+    const enc = []; for (const p of parts) enc.push(await dcJpg(p.bmp, p.y, p.h, Math.min(1000, p.bmp.width)));
+    const prods = []; for (const p of d.products) prods.push(await dcJpg(p.bmp, 0, p.bmp.height, Math.min(800, p.bmp.width, Math.round(800 * p.bmp.width / p.bmp.height) || 1)));
+    const { data, error } = await sb.functions.invoke('design-check', { body: { task_id: d.task || null, copy: d.copy, parts: enc, products: prods } });
+    if (error) { let m = ''; try { m = (await error.context.json()).error; } catch { /* no answer */ } throw new Error(m || 'The check did not finish. Check your internet and try again.'); }
+    d.res = data; d.parts = parts; d.done = new Set(); d.old = null; d.fresh = false;
+    if (data.id && d.task) { S.dcLast ||= new Map(); S.dcLast.set(d.task, { id: data.id, task_id: d.task, checked_by: S.me.id, issues: data.issues, could_not_check: data.could_not_check, created_at: new Date().toISOString() }); }
+  } catch (e) { d.error = errMsg(e); }
+  d.busy = false; if (S.dc !== d) return;
+  dcDraw(); if (!d.error) document.getElementById('dcRes')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+document.addEventListener('click', async (e) => {
+  const a = e.target.closest?.('[data-dc]'); if (!a) return;
+  const d = dcS(); const i = +a.dataset.i; const act = a.dataset.dc; e.preventDefault();
+  if (act === 'pick') document.getElementById('dcFile')?.click();
+  else if (act === 'prod') document.getElementById('dcProd')?.click();
+  else if (act === 'drop') { if (d.busy) return; URL.revokeObjectURL(d[a.dataset.kind][i].url); d[a.dataset.kind].splice(i, 1); dcDraw(); }
+  else if (act === 'run') dcRun();
+  else if (act === 'tick') { d.done.has(i) ? d.done.delete(i) : d.done.add(i); dcSaveTicks(d.res.id, d.done); document.getElementById('dcRes').innerHTML = dcResult(d); dcCrops(); document.querySelector(`#dcRes [data-dc="tick"][data-i="${i}"]`)?.focus({ preventScroll: true }); }
+  else if (act === 'copy') copyText(d.res.issues[i].should_be, 'Copied. Paste it in Figma.');
+  else if (act === 'zoom') {
+    const m = document.getElementById('modal'); const x = d.res.issues[i];
+    m.innerHTML = `<div class="modal-bg" data-act="closeModal"><div class="modal dc-zoom"><h3>${i + 1}. ${esc(x.where)}</h3><canvas></canvas><div class="modal-actions"><button type="button" class="btn" data-act="closeModal">Close</button></div></div></div>`;
+    m.querySelector('.modal-bg').addEventListener('mousedown', (ev) => { S.downOnBackdrop = ev.target === ev.currentTarget; });
+    dcPaintSpot(m.querySelector('canvas'), x, 1200);
+  }
+});
+document.addEventListener('keydown', (e) => { const a = e.target.closest?.('.dc-thumb i[role=button]'); if (a && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); a.click(); } });
+document.addEventListener('input', (e) => { if (e.target.id === 'dcCopy') dcS().copy = e.target.value; });
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'dcFile' || e.target.id === 'dcProd') { const f = [...e.target.files]; e.target.value = ''; dcAdd(f, e.target.id === 'dcFile' ? 'files' : 'products'); }
+  if (e.target.id === 'dcTask') { const d = dcS(); d.task = e.target.value; d.old = null; if (d.res && !d.parts.length) d.res = null; go('#/check' + (d.task ? '/' + d.task : '')); dcDraw(); }
+});
+document.addEventListener('paste', (e) => {
+  if (S.route.page !== 'check' || S.route.task) return;
+  const files = [...(e.clipboardData?.files || [])].filter((f) => /^image\//.test(f.type));
+  const html = e.clipboardData?.getData('text/html') || ''; const inCopy = e.target.id === 'dcCopy';
+  if (files.length && !(inCopy && html && e.clipboardData.getData('text/plain').trim())) { e.preventDefault(); dcAdd(files, 'files'); return; }
+  if (!inCopy || !html) return;
+  // Google Docs: keep crossed-out words marked as removed, and keep table rows on their own lines
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const cut = [...doc.querySelectorAll('s, strike, del, [style*="line-through"]')].filter((n) => !n.parentElement?.closest('s, strike, del, [style*="line-through"]'));
+  if (!cut.length) return;
+  e.preventDefault();
+  cut.forEach((n) => { if (n.textContent.trim()) n.replaceWith(`[REMOVED: ${n.textContent.trim()}]`); });
+  doc.querySelectorAll('style, script').forEach((n) => n.remove());
+  doc.querySelectorAll('br').forEach((n) => n.replaceWith('\n')); doc.querySelectorAll('td, th, p, li, tr, h1, h2, h3, h4').forEach((n) => n.append('\n'));
+  const text = doc.body.textContent.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(); const ta = e.target;
+  ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end'); dcS().copy = ta.value;
+});
+document.addEventListener('drop', (e) => { if (S.route.page === 'check' && !S.route.task && e.dataTransfer?.files?.length) { e.preventDefault(); dcAdd(e.dataTransfer.files, 'files'); } });
 
 // ---------------------------------------------------------------- modals
 function modal(html, onSubmit) {
@@ -3438,7 +3656,7 @@ async function boot() {
     await loadAll();
     parseRoute(); lastTask = S.route.task; if (S.route.task) loadTaskExtras(S.route.task);
     subscribe();
-    render();
+    render(); dcPing().catch(() => {});
   } catch (e) {
     $app.innerHTML = `<div class="auth"><div class="auth-card"><h1>Could not load</h1><p>${esc(errMsg(e))}</p><button class="btn primary" onclick="location.reload()">Try again</button></div></div>`;
   } finally { booting = false; }
