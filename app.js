@@ -3014,7 +3014,7 @@ function dcDraw() {
       <input type="file" id="dcFile" accept="image/png,image/jpeg,image/webp" multiple hidden><input type="file" id="dcProd" accept="image/png,image/jpeg,image/webp" multiple hidden>
       <div class="dc-go"><button type="button" class="btn primary" data-dc="run" ${d.busy ? 'disabled' : ''}>${d.busy ? 'Checking…' : d.res && !d.old ? 'Check again' : 'Check design'}</button>
         ${d.products.length < 4 && !d.busy ? '<button type="button" class="btn ghost" data-dc="prod" title="Helps the check spot a wrong product, flavour or size">Add real product photo</button>' : ''}
-        ${d.busy ? '<span class="dc-wait" role="status">Reading every word. This takes about a minute.</span>' : ''}</div>
+        ${d.busy ? '<span class="dc-wait" role="status">Reading every word. This takes 1 to 3 minutes, so keep this page open.</span>' : ''}</div>
       ${d.error ? `<p class="dc-err" role="alert">${esc(d.error)}</p>` : ''}
     </section>
     <div id="dcRes" aria-live="polite">${d.res && !d.busy ? dcResult(d) : ''}</div>`;
@@ -3098,8 +3098,15 @@ async function dcRun() {
     const parts = dcParts(d.files);
     const enc = []; for (const p of parts) enc.push(await dcJpg(p.bmp, p.y, p.h, Math.min(1000, p.bmp.width)));
     const prods = []; for (const p of d.products) prods.push(await dcJpg(p.bmp, 0, p.bmp.height, Math.min(800, p.bmp.width, Math.round(800 * p.bmp.width / p.bmp.height) || 1)));
-    const { data, error } = await sb.functions.invoke('design-check', { body: { task_id: d.task || null, copy: d.copy, parts: enc, products: prods } });
-    if (error) { let m = ''; try { m = (await error.context.json()).error; } catch { /* no answer */ } throw new Error(m || 'The check did not finish. Check your internet and try again.'); }
+    // a slow model hands over to the next one: { next } means call again from there
+    let data; let step = {};
+    for (let n = 0; n < 8; n++) {
+      const r = await sb.functions.invoke('design-check', { body: { task_id: d.task || null, copy: d.copy, parts: enc, products: prods, ...step } });
+      if (r.error) { let m = ''; try { m = (await r.error.context.json()).error; } catch { /* no answer */ } throw new Error(m || 'The check did not finish. Check your internet and try again.'); }
+      if (r.data?.next === undefined) { data = r.data; break; }
+      step = { from: r.data.next, limited: r.data.limited };
+    }
+    if (!Array.isArray(data?.issues)) throw new Error('The check did not finish. Press the button again.');
     d.res = data; d.parts = parts; d.done = new Set(); d.old = null; d.fresh = false;
     if (data.id && d.task) { S.dcLast ||= new Map(); S.dcLast.set(d.task, { id: data.id, task_id: d.task, checked_by: S.me.id, issues: data.issues, could_not_check: data.could_not_check, created_at: new Date().toISOString() }); }
   } catch (e) { d.error = errMsg(e); }
