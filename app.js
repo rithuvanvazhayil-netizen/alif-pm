@@ -22,7 +22,7 @@ const S = {
   perf: null, perfBrand: null, perfRange: { key: '30' }, perfSearch: '', perfTab: 'camps', perfCols: false, perfOpen: new Set(), perfBusy: '', perfSettings: false, perfSort: { camps: { key: 'send_time', dir: -1 } },
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
-  mine: false, mineList: [], myLinks: [], pdraft: '', padd: null, pshowDone: false, plinks: false, psel: new Set(), pq: '', ptab: 'active', pmode: localStorage.getItem('pm.pmode') || 'focus', pcal: null, pcomments: [], pcdraft: '',   // the private Personal section
+  mine: false, mineList: [], myLinks: [], pdraft: '', plinks: false, pq: '', nids: [], noteDrag: null,   // the private Personal section
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
 };
@@ -118,13 +118,16 @@ function fmtSend(t, short) {
   const label = diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : fmtDay(d);
   return t.send_time_set ? `${label}${short ? ' ' : ', '}${fmtTime(d)}` : label;
 }
-const sendLate = (t) => { const d = sendDate(t); if (!d || isDone(t)) return false; return t.send_time_set ? d < new Date() : d < dayStart(new Date()); };
+// LTV Lab hired us for the design only: once it is approved here it waits for LTV Lab, so it is never late or due for us
+const withPartner = (t) => t.status === 'design_completed' && brandOf(t.brand_id)?.brand_group === 'ltv';
+const sendLate = (t) => { const d = sendDate(t); if (!d || isDone(t) || withPartner(t)) return false; return t.send_time_set ? d < new Date() : d < dayStart(new Date()); };
 // Due date: the day the designer must finish. Always 10 days before the send date (the database sets it; it can be edited by hand).
 const DUE_GAP_DAYS = 10;
 const WORK_DONE = new Set(['design_completed', 'client_review', 'upload_to_klaviyo', 'ready_to_schedule', 'complete']);
 const workDone = (t) => isDone(t) || WORK_DONE.has(t.status);
 function dueDate(t) { if (!t.due_at) return null; const d = new Date(t.due_at); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); }
 const dueFromSend = (t) => { const d = sendDate(t); if (!d) return null; const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate() - DUE_GAP_DAYS, 12)); return x.toISOString(); };
+const dueNote = (t) => { const d = dueDate(t); const s = sendDate(t); if (!s) return 'Add a send date and this fills in'; if (!d) return ''; const n = Math.round((dayStart(s) - d) / 864e5); return n > 0 ? `${n} day${n === 1 ? '' : 's'} before the send date` : n ? 'After the send date' : 'Same day as the send date'; };
 const dueLate = (t) => { const d = dueDate(t); return !!d && !workDone(t) && d < dayStart(new Date()); };
 const isLate = (t) => dueLate(t) || sendLate(t);
 function fmtDueDay(t) {
@@ -139,7 +142,20 @@ function ago(iso) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`; if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
   return new Date(iso).toLocaleDateString();
 }
-const needsNow = (t) => { if (isDone(t)) return false; const d = sendDate(t); return isLate(t) || (!!d && d < addDays(dayStart(new Date()), 2)); };
+function stepFor(t) {
+  const admin = isAdmin(); const uid = S.me?.id; const names = t.assignees.filter((x) => x !== uid).map((x) => (pname(x) || '').split(' ')[0]);
+  const you = t.assignees.includes(uid) && !names.length;
+  if (isDone(t)) return '';
+  if (withPartner(t)) return 'Waiting for LTV Lab to approve';
+  if (isReviewable(t)) return admin ? 'You: check the design' : 'Waiting for review';
+  if (t.status === CLIENT) return admin ? 'You: get the client\'s approval' : 'Waiting for the client';
+  if (t.status === UPLOAD) return admin ? `You: upload it to ${platformOf(brandOf(t.brand_id))}` : 'Approved. Nothing left for you';
+  if (t.status === READY) return admin ? 'You: schedule it' : 'Approved. Nothing left for you';
+  if (!t.assignees.length) return admin ? 'Nobody is on it: pick a designer' : 'Nobody is on it yet';
+  return admin && !you ? `${names.join(' and ')}: finish the design` : 'Finish the design, then move it on';
+}
+const stepLine = (t) => (['today', 'mine'].includes(S.route.page) ? `<small class="nstep">${esc(stepFor(t))}</small>` : '');
+const needsNow = (t) => { if (isDone(t) || withPartner(t)) return false; const d = sendDate(t); return isLate(t) || (!!d && d < addDays(dayStart(new Date()), 2)); };
 const pad = (n) => String(n).padStart(2, '0');
 function toInputs(t) {
   const d = sendDate(t); if (!d) return { date: '', time: '' };
@@ -228,7 +244,6 @@ async function loadAll() {
   loadCommentCounts().then(scheduleRender).catch(() => {});
 }
 // ---------------------------------------------------------------- Personal (private to one owner; the database enforces it)
-// Same features as the brand boards: board, list, calendar, task view, comments, archive, duplicate, links, bulk actions.
 async function loadPersonal() {
   try {
     const [a, t, l] = await Promise.all([sb.from('personal_access').select('user_id'), sb.from('personal_tasks').select('*').order('created_at'), sb.from('personal_links').select('*').order('position').order('name')]);
@@ -244,10 +259,13 @@ const pput = (row) => { S.mineList = S.mineList.map((x) => (x.id === row.id ? ro
 const doneFields = (done) => ({ done, done_at: done ? new Date().toISOString() : null, in_progress: false, sort_order: null });
 const statusFields = (key) => ({ ...doneFields(key === 'done'), in_progress: key === 'progress' });
 const pstatus = (t) => (t.done ? 'done' : t.in_progress ? 'progress' : 'todo');
-async function addPersonal(title, key) {
-  const r = await sb.from('personal_tasks').insert({ title, ...statusFields(key) }).select().single();
+async function addPersonal(title) {
+  const key = nkey(); const folder = folderOf(key) || null;
+  const r = await sb.from('personal_tasks').insert({ title, folder, ...doneFields(false) }).select().single();
   if (failed(r)) return false;
-  S.mineList = [...S.mineList, r.data]; render(); return true;
+  S.mineList = [...S.mineList, r.data]; S.pq = '';
+  const to = folder ? key : 'plate';   // a new task is on your plate until you give it a later date
+  if (innerWidth > 900 || key !== to) go(nhref(to, innerWidth > 900 ? r.data.id : '')); render(); return true;
 }
 // change several tasks at once; shows the change straight away and puts it back if saving fails
 async function psave(ids, patch, quiet) {
@@ -260,26 +278,25 @@ async function psave(ids, patch, quiet) {
 }
 async function parchive(ids, archived) {
   if (!(await psave(ids, { archived }))) return;
-  ids.forEach((x) => S.psel.delete(x)); render();
+  if (S.route.page === 'personal' && ids.includes(S.route.task)) closeTask(); else render();
   toast(`${ids.length} task${ids.length > 1 ? 's' : ''} ${archived ? 'archived' : 'restored'}`, { undo: () => psave(ids, { archived: !archived }) });
 }
 async function pdelete(ids) {
   if (!ids.length || !confirm(`Delete ${ids.length > 1 ? ids.length + ' tasks' : 'this task'} for good? This cannot be undone. Archive keeps it instead.`)) return;
   const r = await sb.from('personal_tasks').delete().in('id', ids);
   if (failed(r)) return;
-  S.mineList = S.mineList.filter((x) => !ids.includes(x.id)); S.psel.clear();
+  S.mineList = S.mineList.filter((x) => !ids.includes(x.id));
   if (S.route.page === 'personal' && ids.includes(S.route.task)) closeTask(); else render();
   toast('Deleted');
 }
 async function pduplicate(id) {
   const t = pget(id); if (!t) return;
-  const r = await sb.from('personal_tasks').insert({ title: t.title + ' (copy)', priority: t.priority, due_date: t.due_date, notes: t.notes || '', ...doneFields(false) }).select().single();
+  const r = await sb.from('personal_tasks').insert({ title: t.title + ' (copy)', priority: t.priority, due_date: t.due_date, notes: t.notes || '', folder: t.folder || null, ...doneFields(false) }).select().single();
   if (failed(r)) return;
-  S.mineList = [...S.mineList, r.data]; go('#/personal/t/' + r.data.id); toast('Duplicated. Rename it and set the date.');
+  S.mineList = [...S.mineList, r.data]; go(nhref('all', r.data.id)); toast('Duplicated. Rename it and set the date.');
 }
 const plink = (id) => `${location.origin}${location.pathname}#/personal/t/${id}`;
 
-const PCOLS = [['todo', 'To do', '#f5a524'], ['progress', 'In progress', '#579dff'], ['done', 'Complete', '#30a46c']];
 const prioRank = (p) => ({ urgent: 0, high: 1, normal: 2, low: 3 })[p] ?? 4;
 const dateOnly = (d) => (d ? new Date(d + 'T00:00:00') : null);
 function dueText(t) {
@@ -288,183 +305,235 @@ function dueText(t) {
   return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : fmtDay(d);
 }
 const pLate = (t) => !t.done && !!t.due_date && t.due_date < ymd(new Date());
-const dueChip = (t) => (t.due_date ? `<span class="chip ${t.done ? 'done' : pLate(t) ? 'late' : t.due_date === ymd(new Date()) ? 'today' : ''}" title="Due date">${ICON.clock}${esc(dueText(t))}</span>` : '');
-const prioTag = (t) => { const p = prioOf(t.priority); return p ? `<span class="tag prio prio-${p[0]}">${p[1]}</span>` : ''; };
-const pcheck = (t) => `<button class="pcheck" data-act="ptoggle" data-id="${t.id}" aria-label="${t.done ? 'Move back to To do' : 'Mark complete'}" title="${t.done ? 'Move back to To do' : 'Mark complete'}">${t.done ? '✓' : ''}</button>`;
-const plinkBtn = (t) => `<button class="copy-link" data-act="pcopy" data-id="${t.id}" title="Copy link to this task" aria-label="Copy link to this task">${ICON_LINK}</button>`;
-function pshown() {
-  const q = S.pq.trim().toLowerCase(); const arch = S.ptab === 'archived';
-  return S.mineList.filter((t) => !!t.archived === arch && (!q || (t.title + ' ' + (t.notes || '')).toLowerCase().includes(q)));
+const pcheck = (t) => `<button class="pcheck" data-act="ptoggle" data-id="${t.id}" aria-label="${t.done ? 'Mark as not done' : 'Mark done'}" title="${t.done ? 'Mark as not done' : 'Mark done'}">${t.done ? '✓' : ''}</button>`;
+
+// ---- Personal Tasks, laid out like Apple Notes: folders on the left, the list in the middle, the open note on the right.
+// Three lists hold every open task exactly once: On my plate (needs you now), Waiting (someone else or a date), Later (more than a week away).
+const NLISTS = {
+  plate: ['On my plate', 'What needs you now'],
+  waiting: ['Waiting', 'Nothing to do until they answer or the date comes'],
+  later: ['Later', 'Due in more than a week'],
+  all: ['All tasks', 'Everything that is not done'],
+  done: ['Done', ''],
+  archived: ['Archived', 'Put away. Open one to restore it'],
+  toolkit: ['Agency toolkit', ''],
+};
+const NGROUPS = { pinned: 'Pinned', overdue: 'Overdue', today: 'Today', progress: 'In progress', week: 'Next 7 days', none: 'No date', later: 'Later', waiting: 'Waiting', done: 'Done' };
+// a note whose first line starts with "waiting (on …)" is not on your plate, unless it waits on you
+const WAIT_RE = /^\s*waiting\b\s*:?\s*(?:\(([^)\n]*)\)?|((?:on|for|until)\b[^.\n]*))?\.?\s*/i;
+function pwait(t, full) {
+  const m = String(t.notes || '').match(WAIT_RE); if (!m) return '';
+  const all = (m[1] || m[2] || '').trim(); const why = full ? all : all.split(/[,;]/)[0].trim();
+  if (!why && /^\s*waiting[ \t]+[a-z]/i.test(t.notes)) return '';   // "Waiting list numbers…" is just a note
+  const me = (S.me?.name || '').trim().split(/\s+/)[0];
+  if (me && (all.split(/[,;]/)[0].toLowerCase().includes(me.toLowerCase()) || all.toLowerCase().includes('on ' + me.toLowerCase()))) return '';
+  return !why ? 'Waiting' : /^(on the date|date)\b/i.test(why) && !full ? 'Waiting for the date' : /^(on|for|until|only)\b/i.test(why) ? 'Waiting ' + why : 'Waiting: ' + why;
 }
-// tasks arranged by hand come first, then priority, then due date
-function psorted(key) {
-  const done = key === 'done';
-  const list = pshown().filter((t) => pstatus(t) === key);
-  const byRule = (a, b) => (done ? String(b.done_at).localeCompare(String(a.done_at))
-    : prioRank(a.priority) - prioRank(b.priority) || String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || String(a.created_at).localeCompare(String(b.created_at)));
-  return list.sort((a, b) => {
-    const x = a.sort_order ?? null, y = b.sort_order ?? null;
-    if (x !== null && y !== null && x !== y) return x - y;
-    if ((x === null) !== (y === null)) return x === null ? 1 : -1;
-    return byRule(a, b);
+function pbucket(t) {
+  if (t.done) return 'done';
+  if (t.in_progress || (t.due_date && t.due_date <= ymd(new Date()))) return 'plate';
+  if (pwait(t)) return 'waiting';
+  return t.due_date && t.due_date > ymd(addDays(dayStart(new Date()), 7)) ? 'later' : 'plate';
+}
+function pgroupOf(t) {
+  const b = pbucket(t); if (b !== 'plate') return b;
+  const t0 = ymd(new Date());
+  return !t.due_date ? (t.in_progress ? 'progress' : 'none') : t.due_date < t0 ? 'overdue' : t.due_date === t0 ? 'today' : t.in_progress ? 'progress' : 'week';
+}
+// the folder you chose; until you choose one, tasks sort themselves: a "Category:" line in the note, then Clients (names a brand), then Agency
+const PAUTO = ['Agency', 'Clients']; let folderMemo = { brands: null, map: new WeakMap() };
+function pfolder(t) {
+  if (t.folder) return t.folder;
+  if (folderMemo.brands !== S.brands) {
+    const names = S.brands.map((b) => b.name.toLowerCase().replace(/^the\s+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter((n) => n.length > 2);
+    folderMemo = { brands: S.brands, map: new WeakMap(), re: names.length ? new RegExp(`(^|[^a-z0-9])(${names.join('|')})([^a-z0-9]|$)`) : null };
+  }
+  if (!folderMemo.map.has(t)) {
+    const c = String(t.notes || '').match(/^\s*Category:\s*(.+)$/mi)?.[1].split('/').pop().trim().slice(0, 40);
+    folderMemo.map.set(t, c || (folderMemo.re?.test(t.title.toLowerCase().replace(/’/g, "'")) ? 'Clients' : 'Agency'));
+  }
+  return folderMemo.map.get(t);
+}
+const emptyFolders = () => { try { return JSON.parse(localStorage.getItem('pm.pfolders') || '[]'); } catch { return []; } };
+const setEmptyFolders = (list) => localStorage.setItem('pm.pfolders', JSON.stringify([...new Set(list)]));
+const pfolders = () => [...new Set([...S.mineList.filter((t) => !t.archived && (!t.done || t.folder)).map(pfolder), ...emptyFolders()])].sort((a, b) => a.localeCompare(b));
+const folderKey = (name) => 'f-' + encodeURIComponent(name);
+const folderOf = (key) => { if (!key?.startsWith('f-')) return ''; try { return decodeURIComponent(key.slice(2)); } catch { return key.slice(2); } };
+const nkey = () => S.route.id || 'plate';
+const nhref = (key, id) => '#/personal/' + key + (id ? '/t/' + id : '');
+const pcount = (key) => S.mineList.filter((t) => !t.archived && !t.done && (key === 'all' || (key.startsWith('f-') ? pfolder(t) === folderOf(key) : pbucket(t) === key))).length;
+
+function pitems(key) {
+  const q = S.pq.trim().toLowerCase();
+  return S.mineList.filter((t) => {
+    if (!!t.archived !== (key === 'archived')) return false;
+    if (q) return (t.title + ' ' + (t.notes || '') + ' ' + pfolder(t)).toLowerCase().includes(q);   // searching looks through every folder
+    if (key === 'archived') return true;
+    if (key === 'done') return t.done;
+    if (t.done) return false;
+    return key === 'all' || (key.startsWith('f-') ? pfolder(t) === folderOf(key) : pbucket(t) === key);
   });
 }
-const qaddP = (key) => (S.padd === key ? `<form class="qadd" data-pform="${key}"><input name="title" maxlength="500" placeholder="Task name, then press Enter" autocomplete="off" data-keep="padd"><button class="btn small primary" type="submit">Add</button><button class="btn small ghost" type="button" data-act="pcancel">Cancel</button></form>`
-  : `<button class="add-row" data-act="padd" data-id="${key}">+ Add task</button>`);
-const listMore = (key) => `<button class="list-more" data-act="pmenu" data-id="${key}" title="List options" aria-label="List options">⋯</button>`;
-function personalBoard() {
-  const card = (t) => `<div class="card pcard ${t.done ? 'done' : ''} ${S.psel.has(t.id) ? 'picked' : ''}" data-drag="${t.id}" data-act="popen" data-id="${t.id}">
-      ${pcheck(t)}${prioTag(t) ? `<span class="tags">${prioTag(t)}</span>` : ''}
-      <div class="t ptitle">${esc(t.title)}</div>
-      ${t.due_date || t.notes ? `<div class="cfoot">${dueChip(t)}${t.notes ? `<span class="ci" title="Has details">${ICON.lines}</span>` : ''}</div>` : ''}${plinkBtn(t)}</div>`;
-  return `<div class="board pboard">${PCOLS.map(([key, label, color]) => {
-    const all = psorted(key);
-    const items = key === 'done' && !S.pshowDone ? all.slice(0, 20) : all;
-    return `<div class="col" data-col="p-${key}" data-pcol="${key}"><div class="col-head"><span class="dot ${key === 'done' ? 'full' : ''}" style="--c:${color}"></span>${label} <span class="n">${all.length}</span>${listMore(key)}</div>
-      <div class="col-body">${items.map(card).join('')}${items.length < all.length ? `<button class="add-row" data-act="pshowDone">Show all ${all.length}</button>` : ''}</div>${qaddP(key)}</div>`;
-  }).join('')}</div>`;
+function pgroups(key) {
+  const items = pitems(key);
+  const byDate = (a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || prioRank(a.priority) - prioRank(b.priority) || String(b.created_at).localeCompare(String(a.created_at));
+  if (key === 'archived') return [['', items.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))]];
+  if (key === 'done' && !S.pq.trim()) {
+    const mon = +wkStart(); items.sort((a, b) => String(b.done_at).localeCompare(String(a.done_at)));
+    return [['This week', items.filter((t) => +new Date(t.done_at) >= mon)], ['Earlier', items.filter((t) => !(+new Date(t.done_at) >= mon))]].filter((g) => g[1].length);
+  }
+  items.sort(byDate);
+  const out = Object.entries(NGROUPS).map(([k, label]) => [label, items.filter((t) => (t.pinned && !t.done ? 'pinned' : pgroupOf(t)) === k), k]).filter((g) => g[1].length);
+  if (out.length === 1 && ['waiting', 'later'].includes(key)) out[0][0] = '';   // the list title already says it
+  return out;
 }
-function personalList() {
-  const arch = S.ptab === 'archived';
-  const row = (t) => `<div class="row prow ${S.psel.has(t.id) ? 'picked' : ''} ${t.done ? 'done' : ''}" data-act="popen" data-id="${t.id}">
-      <button class="pick" data-act="psel" data-id="${t.id}" aria-label="Select task"></button>${pcheck(t)}
-      <span class="title">${esc(t.title)}</span>${plinkBtn(t)}${prioTag(t)}
-      <span class="when ${pLate(t) ? 'late' : ''}">${esc(dueText(t))}</span></div>`;
-  const groups = PCOLS.map(([key, label]) => ({ key, label, items: psorted(key) }));
-  if (arch && !groups.some((g) => g.items.length)) return '<div class="banner">Archived tasks are hidden from the board.</div><div class="empty">Nothing archived.</div>';
-  return (arch ? '<div class="banner">Archived tasks are hidden from the board. Open one to restore it, or select several.</div>' : '')
-    + groups.map((g) => `<div class="group"><div class="group-head"><span class="chev">▾</span>${g.label} <span class="n">${g.items.length}</span>${listMore(g.key)}</div>
-      <div class="rows">${g.items.map(row).join('')}${arch ? '' : qaddP(g.key)}</div></div>`).join('');
+// the first useful words of the note, like the grey line in Apple Notes
+function psnip(t) {
+  const lines = String(t.notes || '').replace(WAIT_RE, '').replace(/^\s*ready\b\.?\s*/i, '').split('\n').map((l) => l.replace(/https?:\/\/\S+/g, '').replace(/^\s*(Category:.*|Why:\s*|#+\s*|[-*•]\s+|\d+[.)]\s+)/i, '').replace(/\*\*/g, '').trim());
+  return (lines.find((l) => /[a-z0-9]{2}/i.test(l)) || '').slice(0, 140);
 }
-function personalCalendar() {
-  const m0 = S.pcal || (S.pcal = new Date(new Date().getFullYear(), new Date().getMonth(), 1));
-  const start = new Date(m0); start.setDate(1 - ((m0.getDay() + 6) % 7));
-  const days = [...Array(42)].map((_, i) => addDays(start, i));
-  const weeks = days[35].getMonth() !== m0.getMonth() ? days.slice(0, 35) : days;
-  const list = pshown(); const undated = list.filter((t) => !t.due_date).length;
-  return `<div class="cal-head"><button class="btn small ghost" data-act="pcalNav" data-id="-1">‹</button><b>${esc(m0.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</b><button class="btn small ghost" data-act="pcalNav" data-id="1">›</button><button class="btn small ghost" data-act="pcalNav" data-id="0">Today</button>
-      <span class="cal-note">${undated ? `${undated} task${undated > 1 ? 's' : ''} without a due date are not shown` : ''}</span></div>
-    <div class="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div class="cal-dow">${d}</div>`).join('')}
-    ${weeks.map((d) => { const k = ymd(d); return `<div class="cday ${k === ymd(new Date()) ? 'today' : ''} ${d.getMonth() !== m0.getMonth() ? 'out' : ''}" data-drop-date="${k}"><div class="cnum"><span>${d.getDate()}</span></div>
-      ${list.filter((t) => t.due_date === k).map((t) => `<div class="cchip ${pLate(t) ? 'is-late' : ''} ${t.done ? 'pdone' : ''}" data-drag="${t.id}" data-act="popen" data-id="${t.id}" title="${esc(t.title)}"><span>${esc(t.title)}</span></div>`).join('')}</div>`; }).join('')}</div>`;
+function nrow(t) {
+  const wait = !t.done && pbucket(t) === 'waiting' ? pwait(t) : ''; const snip = wait || psnip(t);
+  const when = t.done && t.done_at ? 'Done ' + fmtDay(new Date(t.done_at)) : dueText(t);
+  const cls = t.done ? '' : pLate(t) ? 'late' : t.due_date === ymd(new Date()) ? 'today' : '';
+  return `<div class="nt-row ${S.route.task === t.id ? 'on' : ''} ${t.done ? 'done' : ''}" data-act="popen" data-id="${t.id}" data-nt="${t.id}" draggable="true">${pcheck(t)}
+    <div class="nt-rt"><b>${flag(t.priority)}${flag(t.priority) ? ' ' : ''}${esc(t.title)}</b>${when || snip ? `<span>${when ? `<i class="${cls}">${esc(when)}</i>` : ''}${esc(snip)}</span>` : ''}</div></div>`;
 }
-function personalFocus() {
-  const t0 = ymd(new Date()); const wk = ymd(addDays(dayStart(new Date()), 7)); const o = (S.pfo ||= new Set(['overdue', 'today', 'week', 'later', 'none']));
-  const all = pshown(); const open = all.filter((t) => !t.done).sort((a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || prioRank(a.priority) - prioRank(b.priority));
-  const sinceW = ymd(addDays(dayStart(new Date()), -((new Date().getDay() + 6) % 7)));
-  const g = { overdue: open.filter((t) => t.due_date && t.due_date < t0), today: open.filter((t) => t.due_date === t0), week: open.filter((t) => t.due_date > t0 && t.due_date <= wk), later: open.filter((t) => t.due_date > wk), none: open.filter((t) => !t.due_date), done: all.filter((t) => t.done && t.done_at && ymd(new Date(t.done_at)) >= sinceW) };
-  const row = (t) => `<div class="cprow prf ${t.done ? 'isdone' : ''}" data-act="popen" data-id="${t.id}"><div class="cp-logo">${pcheck(t)}</div><div class="cp-main"><b class="cp-name">${esc(t.title)}</b><span class="cp-sub">${prioTag(t)}${t.notes ? '<span class="cp-brand">Has details</span>' : ''}</span></div><div class="cp-dates">${t.due_date ? `<div><i>Due</i><b>${esc(dueText(t))}</b></div>` : ''}</div><span class="cp-chip ${t.done ? 'ok' : pLate(t) ? 'late' : t.due_date === t0 ? 'today' : ''}">${t.done ? 'Done' : pLate(t) ? 'Overdue' : t.due_date === t0 ? 'Today' : t.due_date ? '' : 'No date'}</span><span class="cp-acts">${plinkBtn(t)}</span></div>`;
-  const stat = (n, l, cls, k) => `<button class="cp-stat ${cls}" data-act="pfjump" data-id="${k}"><b>${n}</b><span>${l}</span></button>`;
-  const grp = (k, title, list, cls) => `<section class="cpgrp ${cls}" id="pfg-${k}"><button class="cp-ghead" data-act="pfgrp" data-id="${k}"><span class="cp-dot"></span><span class="chev ${o.has(k) ? '' : 'shut'}">▾</span>${title}<em>${list.length}</em></button>${o.has(k) ? (list.length ? list.map(row).join('') : '<div class="cp-none">Nothing here.</div>') : ''}</section>`;
-  return `<div class="cpwrap"><div class="cp-stats">${stat(g.overdue.length, 'Overdue', 'red', 'overdue')}${stat(g.today.length, 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(g.done.length, 'Done this week', 'ok', 'done')}</div>
-    ${grp('overdue', 'Overdue', g.overdue, 'red')}${grp('today', 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('none', 'No due date', g.none, 'grey')}${grp('done', 'Done this week', g.done, 'ok')}<div style="margin-top:12px">${qaddP('todo')}</div></div>`;
+function notesRail(key) {
+  const row = (k, label, icon, n, more = '') => `<div class="nt-frow ${key === k ? 'on' : ''}" data-nf="${esc(k)}"><a href="${nhref(esc(k))}" draggable="false">${icon}<span>${esc(label)}</span><em>${n || ''}</em></a>${more}</div>`;
+  const own = (name) => !PAUTO.includes(name) && (emptyFolders().includes(name) || S.mineList.some((t) => t.folder === name));
+  return `${row('plate', NLISTS.plate[0], NIC.plate, pcount('plate'))}${row('waiting', NLISTS.waiting[0], NIC.waiting, pcount('waiting'))}${row('later', NLISTS.later[0], NIC.later, pcount('later'))}${row('all', NLISTS.all[0], NAV_IC.all, pcount('all'))}
+    <div class="nt-flabel">Folders<button data-act="pfnew" title="New folder" aria-label="New folder">+</button></div>
+    ${pfolders().map((f) => row(folderKey(f), f, NIC.folder, pcount(folderKey(f)), own(f) ? `<button class="nt-fmore" data-act="pmenu" data-folder="${esc(f)}" aria-label="Folder options" title="Folder options">⋯</button>` : '')).join('')}
+    <div class="nt-flabel nt-gap"></div>
+    ${row('done', NLISTS.done[0], NIC.done, '')}${row('archived', NLISTS.archived[0], NIC.archived, '')}${row('toolkit', NLISTS.toolkit[0], NAV_IC.tool, '')}`;
 }
-function personalMain() {
-  if (S.ptab === 'archived') return personalList();
-  if (S.pmode === 'focus') return personalFocus();
-  return S.pmode === 'list' ? personalList() : S.pmode === 'calendar' ? personalCalendar() : personalBoard();
+// every list and note has its own address; on a computer the first note opens by itself
+function notesRoute() {
+  const r = S.route; let key = r.id || ''; let task = pget(r.task) ? r.task : null;
+  if (!NLISTS[key] && !key.startsWith('f-')) { const t = task && pget(task); key = t ? (t.archived ? 'archived' : pbucket(t)) : 'plate'; }
+  if (key === 'toolkit') task = null; else S.plinks = false;
+  if (!task && key !== 'toolkit' && innerWidth > 900) task = pgroups(key)[0]?.[1][0]?.id || null;
+  if (key !== r.id || task !== r.task) { r.id = key; r.task = task; lastTask = task; history.replaceState(null, '', nhref(key, task)); }
+  return key;
 }
-function personalToolbar(kit) {
-  const nav = (v, l, on) => `<button data-act="pview" data-id="${v}" class="${on ? 'on' : ''}">${l}</button>`;
-  const tabs = `<span class="tabs">${nav('', 'Tasks', !kit)}${nav('toolkit', 'Agency toolkit', kit)}</span>`;
-  if (kit) return `<div class="toolbar">${tabs}</div>`;
-  const tab = (v, l) => `<button data-act="ptab" data-id="${v}" class="${S.ptab === v ? 'on' : ''}">${l}</button>`;
-  return `<div class="toolbar">${tabs}<span class="sep"></span>
-    <label class="search">${ICON.search}<input placeholder="Search" data-pq="1" data-keep="psearch" value="${esc(S.pq)}"></label>
-    <span class="tabs">${tab('active', 'Active')}${tab('archived', 'Archived')}</span><span style="flex:1"></span>
-    ${S.ptab === 'archived' ? '' : `<span class="tabs">${['focus', 'board', 'list', 'calendar'].map((v) => `<button data-act="pmode" data-id="${v}" class="${S.pmode === v ? 'on' : ''}">${v === 'focus' ? 'Overview' : v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</span>`}</div>`;
+function renderNotes(top, content, menu) {
+  const key = notesRoute(); const kit = key === 'toolkit';
+  paint(top, `<div class="topbar">${menu}<h2>Personal Tasks</h2><span class="spacer"></span>${kit ? `<button class="btn" data-act="klinks">${S.plinks ? 'Done' : 'Edit links'}</button>`
+    : `<label class="search nt-search">${ICON.search}<input placeholder="Search" data-pq="1" data-keep="psearch" aria-label="Search Personal Tasks" value="${esc(S.pq)}"></label>`}</div>`);
+  paint(content, kit ? '<div class="nt is-kit"><aside class="nt-rail" id="nrail"></aside><section class="nt-kit" id="nkit"></section></div>'
+    : `<div class="nt"><aside class="nt-rail" id="nrail"></aside>
+      <section class="nt-mid"><header class="nt-head" id="nhead"></header>
+        <form class="nt-new" data-pform="new"><span>+</span><input name="title" maxlength="500" placeholder="New task" autocomplete="off" aria-label="New task"></form>
+        <div class="nt-list" id="nlist"></div></section>
+      <section class="nt-edit" id="nedit"></section></div>`);
+  const box = content.firstElementChild; box.classList.toggle('open', !!S.route.task); box.dataset.key = key;
+  paint(document.getElementById('nrail'), notesRail(key));
+  if (kit) { paint(document.getElementById('nkit'), toolkit()); return; }
+  const groups = pgroups(key); const n = groups.reduce((s, g) => s + g[1].length, 0); S.nids = groups.flatMap((g) => g[1].map((t) => t.id));
+  const [title, sub] = S.pq.trim() ? ['Search results', ''] : NLISTS[key] || [folderOf(key), ''];
+  paint(document.getElementById('nhead'), `<div><h3>${esc(title)}</h3><em>${n}</em>${key === 'done' && n && !S.pq.trim() ? '<button class="btn small ghost" data-act="parchDone">Archive all</button>' : ''}</div>${sub ? `<p>${sub}</p>` : ''}`);
+  const list = document.getElementById('nlist'); if (list.dataset.key !== key) { list.dataset.key = key; list.scrollTop = 0; }
+  paint(list, n ? groups.map(([label, items, k]) => `${label ? `<div class="nt-glabel ${k === 'overdue' ? 'late' : ''}">${label}</div>` : ''}${items.map(nrow).join('')}`).join('')
+    : `<div class="nt-none">${S.pq.trim() ? 'Nothing found.' : key === 'plate' ? 'Your plate is clear.' : 'Nothing here.'}</div>`);
+  if (S.route.task && list.dataset.on !== S.route.task) list.querySelector('.nt-row.on')?.scrollIntoView({ block: 'nearest' });
+  list.dataset.on = S.route.task || '';
+  renderNote(document.getElementById('nedit'));
 }
-function pmenu(btn, key) {
+// the open note. The title and the text being typed are never redrawn, so typing is never interrupted.
+function renderNote(el) {
+  const t = pget(S.route.task); const id = t?.id || '';
+  if (el.dataset.task !== id) { el.dataset.task = id; el._html = null; el.innerHTML = ''; el.scrollTop = 0; S.editDesc = false; }
+  if (!t) { paint(el, '<div class="nt-none">Pick a task, or type a new one.</div>'); return; }
+  paint(el, `<div class="nt-bar" id="nbar"></div><div class="nt-page"><textarea class="nt-title" rows="1" data-pfield="title" data-keep="ptitle" maxlength="500" aria-label="Task title" spellcheck="false"></textarea><div id="nmeta"></div><div class="nt-body" id="nbody"></div></div>`);
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
+  const wait = t.done ? '' : pwait(t); const mine = pfolder(t);
+  paint(document.getElementById('nbar'), `<button class="btn small ghost nt-back" data-act="pback">‹ Back</button>
+    <button class="btn small ${t.done ? '' : 'primary'}" data-act="ptoggle" data-id="${t.id}">${t.done ? 'Mark as not done' : 'Mark done'}</button><span style="flex:1"></span>
+    ${t.archived ? `<button class="btn small" data-act="prestore" data-id="${t.id}">Restore</button>` : ''}
+    <button class="list-more" data-act="pmenu" data-id="${t.id}" title="More options" aria-label="More options">⋯</button>`);
+  paint(document.getElementById('nmeta'), `<div class="nt-meta">
+      <label class="${pLate(t) ? 'late' : ''}">Due<input type="date" data-pfield="due_date" value="${esc(t.due_date || '')}"></label>
+      <label>Folder<select data-pfield="folder">${[...new Set([...pfolders(), mine])].map((f) => opt(f, f, mine)).join('')}<option value="+">New folder…</option></select></label>
+      ${t.done ? '' : `<label>Status<select data-pfield="status">${opt('todo', 'To do', pstatus(t))}${opt('progress', 'In progress', pstatus(t))}</select></label>`}
+      <label>Priority<select data-pfield="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></label></div>
+    ${wait ? `<div class="nt-wait"><span>${esc(pwait(t, true))}</span><button data-act="pwaitoff" data-id="${t.id}">Not waiting any more</button></div>` : ''}`);
+  const body = document.getElementById('nbody');
+  const text = wait ? String(t.notes).replace(WAIT_RE, '') : String(t.notes || '');   // the grey box above already says what it waits for
+  paint(body, S.editDesc ? '<textarea class="nt-text" data-pfield="notes" data-keep="pnotes" placeholder="Write here…" aria-label="Note"></textarea>'
+    : `<div class="doc">${text.trim() ? renderDoc(text) : '<p class="empty-doc">Write here…</p>'}</div>`);
+  for (const f of ['title', 'notes']) {
+    const x = el.querySelector(`[data-pfield="${f}"]`); if (!x || x === document.activeElement || ptimers.has(id + ':' + f)) continue;
+    if (x.value !== (t[f] || '')) x.value = t[f] || '';
+    ngrow(x);
+  }
+}
+function ngrow(x) { const el = document.getElementById('nedit'); const y = el?.scrollTop; autoGrow(x); if (el) el.scrollTop = y; }
+function editNote(at) {
+  if (!S.editDesc) { S.editDesc = true; render(); }
+  const x = document.querySelector('#nbody textarea'); if (!x) return;
+  x.focus({ preventScroll: true }); if (at !== undefined) x.setSelectionRange(at, at);
+}
+// click the text to write in it, with the cursor where you clicked; click away and links work again
+document.addEventListener('click', (e) => {
+  const box = e.target.closest?.('#nbody'); if (!box || S.editDesc || e.target.closest('a') || !getSelection().isCollapsed) return;
+  const notes = pget(S.route.task)?.notes || ''; const r = document.caretRangeFromPoint?.(e.clientX, e.clientY); let at = notes.length;
+  if (r?.startContainer.nodeType === 3) { const i = notes.indexOf(r.startContainer.data.slice(0, 80)); if (i >= 0) at = i + r.startOffset; }
+  editNote(at);
+});
+document.addEventListener('focusout', (e) => {
+  const f = e.target.dataset?.pfield; if (f !== 'notes' && f !== 'title') return;
+  pflush();
+  if (f === 'notes') setTimeout(() => { if (S.editDesc && S.route.page === 'personal' && document.activeElement?.dataset?.pfield !== 'notes') { S.editDesc = false; render(); } }, 150);
+});
+// drag a task onto a folder, Done or Archived
+const dropFolder = (e) => { const f = S.noteDrag && e.target.closest?.('.nt-rail [data-nf]'); return f && /^(f-|done$|archived$)/.test(f.dataset.nf) ? f : null; };
+const clearDrop = () => document.querySelectorAll('.nt-frow.over').forEach((x) => x.classList.remove('over'));
+document.addEventListener('dragstart', (e) => { const r = e.target.closest?.('[data-nt]'); if (!r) return; S.noteDrag = r.dataset.nt; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); });
+document.addEventListener('dragover', (e) => { if (!S.noteDrag) return; clearDrop(); const f = dropFolder(e); if (f) { e.preventDefault(); f.classList.add('over'); } });
+document.addEventListener('dragend', () => { S.noteDrag = null; clearDrop(); });
+document.addEventListener('drop', async (e) => {
+  const f = dropFolder(e); if (!f) return; e.preventDefault();
+  const id = S.noteDrag; const k = f.dataset.nf; S.noteDrag = null; clearDrop();
+  if (k === 'done') await psave([id], doneFields(true)); else if (k === 'archived') await parchive([id], true); else await moveNote(id, folderOf(k));
+});
+async function moveNote(id, name) {
+  const t = pget(id); if (!t || pfolder(t) === name) return;
+  const old = t.folder || null;
+  if (await psave([id], { folder: name })) toast(`Moved to ${name}`, { undo: () => psave([id], { folder: old }) });
+}
+function folderModal(name, after) {
+  modal(`<h3>${name ? 'Rename folder' : 'New folder'}</h3><label class="field"><span>Name</span><input class="input" name="name" maxlength="40" required value="${esc(name || '')}"></label>`, async (fd) => {
+    const to = String(fd.get('name') || '').trim(); if (!to) return 'Give the folder a name.';
+    if (to !== name && pfolders().some((f) => f.toLowerCase() === to.toLowerCase())) return 'That folder already exists.';
+    setEmptyFolders([...emptyFolders().filter((f) => f !== name), to]);
+    const ids = name ? S.mineList.filter((t) => pfolder(t) === name).map((t) => t.id) : [];
+    if (ids.length && !(await psave(ids, { folder: to }))) return 'Not saved. Try again.';
+    if (after) await after(to); else go(nhref(folderKey(to)));
+    render();
+  });
+}
+function notesMenu(btn) {
   document.querySelector('.popover')?.remove();
-  const items = psorted(key);
-  const box = document.createElement('div'); box.className = 'popover';
-  box.innerHTML = items.length ? [
-    `<button data-act="pselAll" data-id="${key}">Select all tasks</button>`,
-    items.some((t) => (t.sort_order ?? null) !== null) ? `<button data-act="presort" data-id="${key}">Sort by priority and date</button>` : '',
-    `<button data-act="parchiveAll" data-id="${key}">${S.ptab === 'archived' ? 'Restore' : 'Archive'} all tasks in this list</button>`,
-  ].join('') : '<div class="pop-note">Nothing to do in an empty list.</div>';
+  const b = (act, id, label, cls = '') => `<button data-act="${act}" data-id="${esc(id)}" class="${cls}">${label}</button>`;
+  const box = document.createElement('div'); box.className = 'popover more-pop';
+  const folder = btn.dataset.folder; const t = pget(btn.dataset.id);
+  if (folder) box.innerHTML = b('pfren', folder, 'Rename folder') + b('pfdel', folder, 'Remove folder<span class="hint">keeps the tasks</span>');
+  else if (t) box.innerHTML = b('ppin', t.id, t.pinned ? 'Unpin' : 'Pin to top') + (t.done ? '' : pwait(t) ? b('pwaitoff', t.id, 'Not waiting any more') : b('pwaiton', t.id, 'Waiting for something…'))
+    + b('pcopy', t.id, 'Copy link') + b('pdup', t.id, 'Duplicate') + (t.archived ? b('prestore', t.id, 'Restore') : b('parch', t.id, 'Archive')) + b('pdel', t.id, 'Delete', 'is-danger');
+  else return;
   document.body.appendChild(box);
   const r = btn.getBoundingClientRect();
-  box.style.left = Math.max(8, Math.min(r.right - 240, innerWidth - 248)) + 'px';
+  box.style.left = Math.max(8, Math.min(r.right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
   box.style.top = (r.bottom + 6 + box.offsetHeight > innerHeight ? r.top - box.offsetHeight - 6 : r.bottom + 6) + 'px';
 }
-function personalBulk(el) {
-  const ids = [...S.psel].filter((id) => pget(id));
-  if (!ids.length) { paint(el, ''); document.body.classList.remove('selecting'); return; }
-  document.body.classList.add('selecting');
-  paint(el, `<div class="bulk"><b>${ids.length} selected</b>
-    ${S.ptab === 'archived' ? '<button class="btn small" data-act="pbulk" data-id="restore">Restore</button>'
-      : '<button class="btn small" data-act="pbulk" data-id="done">Complete</button><button class="btn small" data-act="pbulk" data-id="progress">In progress</button><button class="btn small" data-act="pbulk" data-id="todo">To do</button><button class="btn small" data-act="pbulk" data-id="archive">Archive</button>'}
-    <button class="btn small ghost danger" data-act="pbulk" data-id="delete">Delete</button>
-    <button class="btn small ghost" data-act="pbulk" data-id="clear" title="Clear selection">✕</button></div>`);
-}
-function personalModal() {
-  const opt = (v, l) => `<option value="${v}">${l}</option>`;
-  modal(`<h3>New task</h3>
-    <label class="field"><span>Title</span><input class="input" name="title" maxlength="500" required></label>
-    <div class="grid2">
-      <label class="field"><span>Priority</span><select class="input" name="priority">${opt('', 'None')}${PRIORITIES.map((p) => opt(p[0], p[1])).join('')}</select></label>
-      <label class="field"><span>Due date</span><input class="input" type="date" name="due"></label>
-    </div>
-    <label class="field"><span>Details</span><textarea class="input pnotes" name="notes" placeholder="Details, links, anything…"></textarea></label>`,
-  async (fd) => {
-    const title = String(fd.get('title') || '').trim(); if (!title) return 'Give the task a title.';
-    const r = await sb.from('personal_tasks').insert({ title, priority: fd.get('priority') || null, due_date: fd.get('due') || null, notes: String(fd.get('notes') || ''), ...doneFields(false) }).select().single();
-    if (r.error) throw r.error;
-    S.mineList = [...S.mineList, r.data]; render();
+function waitModal(id) {
+  modal(`<h3>Waiting for something</h3><label class="field"><span>What are you waiting for?</span><input class="input" name="why" maxlength="120" placeholder="on the client, or until 5 Jan" required></label>`, async (fd) => {
+    const why = String(fd.get('why') || '').trim().replace(/[()\n]/g, ' ').replace(/^waiting\s+/i, ''); if (!why) return 'Write what you are waiting for.';
+    const t = pget(id); if (!t) return;
+    const line = `waiting (${/^(on|for|until)\b/i.test(why) ? why : 'on ' + why})`;
+    if (!(await psave([id], { notes: line + (t.notes ? '\n\n' + t.notes : ''), in_progress: false }))) return 'Not saved. Try again.';
   });
-}
-// the task view, laid out like a brand task: details on the left, comments on the right
-function renderPersonalDrawer(el) {
-  const t = pget(S.route.task);
-  if (!t) { paint(el, `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb">Personal Tasks</span><button class="btn small ghost" data-act="closeTask">Close</button></div><div class="drawer-body"><p class="empty">This task no longer exists.</p></div></div>`); el.dataset.task = S.route.task; return; }
-  if (el.dataset.task !== t.id) { const fresh = !el.dataset.task; el.innerHTML = ''; el._html = null; el.dataset.task = t.id; el.className = fresh ? 'opening' : ''; S.editDesc = false; if (fresh) setTimeout(() => { el.className = ''; }, 450); }
-  const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`;
-  const links = urlsIn(t.notes).slice(0, 4);
-  const st = PCOLS.find((c) => c[0] === pstatus(t));
-  paint(el, `<div class="drawer-bg" data-act="closeTask"></div>
-  <div class="drawer" role="dialog" aria-label="Task">
-    <div class="drawer-head"><span class="crumb"><a href="#/personal">Personal Tasks</a><span class="saved" id="psaved"></span></span>
-      <button class="btn small link-main" data-act="pcopy" data-id="${t.id}">${ICON_LINK}Copy link</button>
-      <button class="btn small ghost x-more" data-act="taskMore" aria-label="More options" title="More options">⋯</button><button class="btn small ghost xm" data-act="pdup" data-id="${t.id}">Duplicate</button>
-      <button class="btn small xm ${t.archived ? '' : 'ghost'}" data-act="${t.archived ? 'prestore' : 'parch'}" data-id="${t.id}">${t.archived ? 'Restore' : 'Archive'}</button>
-      <button class="btn small ghost danger xm" data-act="pdel" data-id="${t.id}">Delete</button>
-      <button class="btn small ghost x-close" data-act="closeTask" aria-label="Close" title="Close">✕</button></div>
-    <div class="drawer-cols">
-    <div class="drawer-body t-main">
-      ${t.archived ? '<div class="banner" style="margin:0 0 14px">This task is archived. Restore it to bring it back to the board.</div>' : ''}
-      <textarea class="ptitle-input" rows="1" data-pfield="title" data-keep="ptitle" maxlength="500" aria-label="Task title">${esc(t.title)}</textarea>
-      <div class="next-row"><span class="status-btn"><span class="dot ${t.done ? 'full' : ''}" style="--c:${st[2]}"></span>${st[1]}</span>
-        ${pstatus(t) === 'todo' ? `<button class="btn primary small" data-act="pstatus" data-id="${t.id}" data-to="progress">Move to In progress →</button>` : ''}
-        <button class="btn ${pstatus(t) === 'progress' ? 'primary ' : ''}small" data-act="${t.done ? 'pstatus' : 'ptoggle'}" data-id="${t.id}" ${t.done ? 'data-to="todo"' : ''}>${t.done ? 'Move back to To do' : 'Move to Complete →'}</button>
-        ${pstatus(t) === 'progress' ? `<button class="btn small" data-act="pstatus" data-id="${t.id}" data-to="todo">Back to To do</button>` : ''}</div>
-      ${links.length ? `<div class="main-links">${links.map((u) => `<a class="main-link" href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${ICON.ext}${esc(linkLabel(u))}<span>↗</span></a>`).join('')}</div>` : ''}
-      <div class="props">
-        <div class="k">Priority</div><div class="v"><select data-pfield="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></div>
-        <div class="k">Due date</div><div class="v"><input type="date" data-pfield="due_date" value="${esc(t.due_date || '')}"></div>
-      </div>
-      <div class="section-title">Description <button class="btn small ghost" data-act="pdesc">${S.editDesc ? 'Done' : 'Edit'}</button></div>
-      ${S.editDesc ? `<textarea class="input" data-pfield="notes" data-keep="pnotes" placeholder="Details, links, anything…">${esc(t.notes || '')}</textarea>`
-        : `<div class="doc">${t.notes ? renderDoc(t.notes) : '<p class="empty-doc">No details yet. Click Edit to add them.</p>'}</div>`}
-    </div>
-    <aside class="t-side pside" id="pextras"></aside>
-    </div>
-  </div>`);
-  autoGrow(el.querySelector('.ptitle-input'));
-  renderPersonalComments();
-}
-async function loadPersonalComments(id) {
-  const r = await sb.from('personal_comments').select('*').eq('task_id', id).order('created_at', { ascending: false });
-  if (S.route.task !== id || r.error) return;
-  S.pcomments = r.data || []; renderPersonalComments();
-}
-function renderPersonalComments() {
-  const box = document.getElementById('pextras'); if (!box) return;
-  paint(box, `<div class="side-title"><b>${ICON.chat}Comments</b></div>
-    <form class="comment-form" id="pcform"><textarea class="input" id="pcbody" data-keep="pcbody" placeholder="Write a note to yourself…" rows="2"></textarea><div class="comment-actions"><span></span><button class="btn primary small" type="submit">Send</button></div></form>
-    ${S.pcomments.map((c) => `<div class="comment"><div style="flex:1;min-width:0"><div class="by"><span title="${esc(new Date(c.created_at).toLocaleString())}">${esc(ago(c.created_at))}</span></div><div class="bubble body">${linkify(c.body)}</div>
-      <div class="comment-links"><button class="link-btn" data-act="pdelComment" data-id="${c.id}">Delete</button></div></div></div>`).join('') || '<div class="act">No comments yet.</div>'}`);
-  const area = box.querySelector('#pcbody'); if (area && area.value !== (S.pcdraft || '')) area.value = S.pcdraft || '';
 }
 // save a field of the open Personal task; typing is saved after a short pause
 const ptimers = new Map();
@@ -473,9 +542,11 @@ function pfield(el, delay) {
   const run = () => {
     ptimers.delete(key);
     const t = pget(id); if (!t) return;
+    if (field === 'status') { if (value !== pstatus(t)) psave([id], statusFields(value)); return; }
+    if (field === 'folder') { if (value === '+') { repaint(); folderModal('', (name) => moveNote(id, name)); } else moveNote(id, value); return; }
     const v = field === 'title' ? value.trim() : field === 'notes' ? value : value || null;
-    if (field === 'title' && !v) { toast('A task needs a title.', { error: true }); repaint(); return; }
-    if (v !== (t[field] ?? (field === 'notes' ? '' : null))) psave([id], { [field]: v }, field === 'title' || field === 'notes');
+    if (field === 'title' && !v) { toast('A task needs a title.', { error: true }); render(); return; }
+    if (v !== (t[field] ?? (field === 'notes' ? '' : null))) psave([id], { [field]: v }, false);
   };
   clearTimeout(ptimers.get(key)?.timer);
   if (!delay) { run(); return; }
@@ -528,54 +599,35 @@ function linkModal(id) {
 }
 // every Personal button in one place
 async function pact(act, id, el) {
-  const pop = () => document.querySelector('.popover')?.remove();
-  if (act === 'pstatus') { const to = el.dataset.to; if (pget(id) && to) await psave([id], statusFields(to)); }
-  else if (act === 'ptoggle') { const t = pget(id); if (t) await psave([id], doneFields(!t.done)); }
-  else if (act === 'popen') go('#/personal/t/' + id);
-  else if (act === 'pnew') personalModal();
-  else if (act === 'pview') { S.plinks = false; S.padd = null; S.psel.clear(); go(id ? '#/personal/' + id : '#/personal'); }
-  else if (act === 'pfgrp') { const o = (S.pfo ||= new Set()); o.has(id) ? o.delete(id) : o.add(id); render(); }
-  else if (act === 'pfjump') { (S.pfo ||= new Set()).add(id); render(); document.getElementById('pfg-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-  else if (act === 'pmode') { S.pmode = id; localStorage.setItem('pm.pmode', id); S.psel.clear(); render(); }
-  else if (act === 'ptab') { S.ptab = id; S.psel.clear(); S.padd = null; render(); }
-  else if (act === 'padd') { S.padd = id; S.pdraft = ''; render(); document.querySelector('form[data-pform] input')?.focus(); }
-  else if (act === 'pcancel') { S.padd = null; S.pdraft = ''; render(); }
-  else if (act === 'pshowDone') { S.pshowDone = true; render(); }
+  if (act === 'ptoggle') {
+    const t = pget(id); if (!t) return true;
+    if (await psave([id], doneFields(!t.done)) && !t.done) toast('Done', { undo: () => psave([id], { done: false, done_at: null, in_progress: t.in_progress, sort_order: t.sort_order }) });
+  }
+  else if (act === 'popen') go(nhref(nkey(), id));
+  else if (act === 'pback') { pflush(); go(nhref(nkey())); }
+  else if (act === 'pnew') { const away = ['toolkit', 'done', 'archived'].includes(nkey()); if (away || (S.route.task && innerWidth <= 900)) go(nhref(away ? 'plate' : nkey())); render(); document.querySelector('.nt-new input')?.focus(); }
+  else if (act === 'pmenu') notesMenu(el);
+  else if (act === 'ppin') { const t = pget(id); if (t) await psave([id], { pinned: !t.pinned }); }
+  else if (act === 'pwaiton') waitModal(id);
+  else if (act === 'pwaitoff') { const t = pget(id); if (t) { const old = t.notes; if (await psave([id], { notes: old.replace(WAIT_RE, '') })) toast('Back on your plate', { undo: () => psave([id], { notes: old }) }); } }
+  else if (act === 'pfnew') folderModal('');
+  else if (act === 'pfren') folderModal(id);
+  else if (act === 'pfdel') {
+    const ids = S.mineList.filter((t) => t.folder === id).map((t) => t.id);
+    if (ids.length && !(await psave(ids, { folder: null }))) return true;
+    setEmptyFolders(emptyFolders().filter((f) => f !== id)); go(nhref('all')); render(); toast('Folder removed. Its tasks are kept.');
+  }
   else if (act === 'pcopy') await copyLink(plink(id));
   else if (act === 'pdup') await pduplicate(id);
-  else if (act === 'parch') { closeTask(); await parchive([id], true); }
+  else if (act === 'parch') await parchive([id], true);
   else if (act === 'prestore') await parchive([id], false);
   else if (act === 'pdel') await pdelete([id]);
-  else if (act === 'pdesc') { if (S.editDesc) pflush(); S.editDesc = !S.editDesc; render(); if (S.editDesc) document.querySelector('[data-pfield="notes"]')?.focus(); }
-  else if (act === 'psel') { S.psel.has(id) ? S.psel.delete(id) : S.psel.add(id); render(); }
-  else if (act === 'pmenu') pmenu(el, id);
-  else if (act === 'pselAll') { pop(); psorted(id).forEach((t) => S.psel.add(t.id)); render(); }
-  else if (act === 'presort') { pop(); await psave(psorted(id).map((t) => t.id), { sort_order: null }); }
-  else if (act === 'parchiveAll') { pop(); const ids = psorted(id).map((t) => t.id); const arch = S.ptab !== 'archived'; if (confirm(`${arch ? 'Archive' : 'Restore'} all ${ids.length} tasks in this list?`)) await parchive(ids, arch); }
-  else if (act === 'pbulk') {
-    const ids = [...S.psel];
-    if (id === 'delete') await pdelete(ids);
-    else if (id === 'archive' || id === 'restore') await parchive(ids, id === 'archive');
-    else { if (id !== 'clear') await psave(ids, statusFields(id)); S.psel.clear(); render(); }
-  }
-  else if (act === 'pcalNav') { const n = +id; const m = S.pcal || new Date(); S.pcal = n === 0 ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : new Date(m.getFullYear(), m.getMonth() + n, 1); render(); }
-  else if (act === 'pdelComment') { if (!confirm('Delete this comment?')) return; const r = await sb.from('personal_comments').delete().eq('id', id); if (!failed(r)) await loadPersonalComments(S.route.task); }
+  else if (act === 'parchDone') { const ids = S.mineList.filter((t) => t.done && !t.archived).map((t) => t.id); if (ids.length && confirm(`Archive all ${ids.length} done tasks? You can restore them from Archived.`)) await parchive(ids, true); }
   else if (act === 'klinks') { S.plinks = !S.plinks; render(); }
   else if (act === 'klink') linkModal(id);
   else return false;
   return true;
 }
-// a Personal card was dropped into a column: save its status and the order on screen
-async function pplace(id, key, ids) {
-  const t = pget(id); if (!t) return;
-  const changed = pstatus(t) !== key;
-  if (changed) pput({ ...t, ...statusFields(key) });
-  ids.forEach((x, i) => pput({ ...pget(x), sort_order: i + 1 }));
-  render();
-  if (changed) { const r = await sb.from('personal_tasks').update(statusFields(key)).eq('id', id); if (failed(r)) { await loadPersonal(); render(); return; } }
-  for (const [i, x] of ids.entries()) { const r = await sb.from('personal_tasks').update({ sort_order: i + 1 }).eq('id', x); if (failed(r)) { await loadPersonal(); render(); return; } }
-}
-
 async function loadLabels() {
   const { data } = await sb.from('labels').select('*').order('name');
   if (data) S.labels = data;
@@ -643,7 +695,7 @@ async function refresh(resub) {
 }
 
 async function loadTaskExtras(id) {
-  if (S.route.page === 'personal') return loadPersonalComments(id);
+  if (S.route.page === 'personal') return;
   const [c, a] = await Promise.all([
     sb.from('comments').select('*').eq('task_id', id).order('created_at'),
     sb.from('activity').select('*').eq('task_id', id).order('created_at', { ascending: false }).limit(40),
@@ -741,13 +793,22 @@ function closeTask() { flushPending(); pflush(); go(basePath()); }
 let lastTask = null;
 function resetFilters() { Object.assign(S.f, { q: '', status: 'open', type: '', who: '', when: '', brand: '', bgroup: '' }); }
 const hasFilters = () => !!(S.f.q || S.f.type || S.f.who || S.f.when || S.f.brand || S.f.bgroup);
+// '#/today/overdue', '#/all/week', '#/all/s-<step>' and '#/all/p-<person>' open a list already filtered
+function preset(from) {
+  const { page, id } = S.route; if (!id || !['today', 'all'].includes(page)) return;
+  if (from === 'dashboard') S.f.bgroup = S.dashGroup || '';
+  if (page === 'today' && id === 'overdue') S.f.when = 'overdue';
+  if (page === 'all' && id === 'week') S.f.when = 'week';
+  if (page === 'all' && id.startsWith('s-')) { const [step, grp] = id.slice(2).split('~'); S.f.status = step; if (grp) S.f.bgroup = grp; }
+  if (page === 'all' && id.startsWith('p-')) S.f.who = id.slice(2);
+}
 function onRoute() {
   const before = S.route.page + '/' + S.route.id;
   parseRoute();
-  if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.psel.clear(); S.qadd = null; resetFilters(); }
+  if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.qadd = null; S.pq = ''; resetFilters(); preset(before.split('/')[0]); }
   document.querySelector('.popover')?.remove();
   closeSide();
-  if (S.route.task !== lastTask) { pflush(); S.pcomments = []; S.pcdraft = ''; S.comments = []; S.activity = []; S.cdraft = ''; S.cfiles = []; S.editComment = null; document.querySelector('.popover')?.remove(); if (S.route.task) loadTaskExtras(S.route.task); }
+  if (S.route.task !== lastTask) { pflush(); S.comments = []; S.activity = []; S.cdraft = ''; S.cfiles = []; S.editComment = null; document.querySelector('.popover')?.remove(); if (S.route.task) loadTaskExtras(S.route.task); }
   lastTask = S.route.task;
   render();
 }
@@ -805,8 +866,9 @@ function groupTasks(list) {
   const put = (key, label, t, cls) => { if (!groups.has(key)) groups.set(key, { key, label, cls, items: [] }); groups.get(key).items.push(t); };
   for (const t of list) {
     const d = sendDate(t);
+    if (withPartner(t)) { put('~wait', 'Waiting for LTV Lab', t); continue; }
+    if (dueLate(t) || (d && sendLate(t) && dayStart(d) < today0)) { put('!late', 'Overdue', t, 'overdue'); continue; }
     if (!d) { put('~none', 'No send date', t); continue; }
-    if (dueLate(t) || (sendLate(t) && dayStart(d) < today0)) { put('!late', 'Overdue', t, 'overdue'); continue; }
     const day = dayStart(d); const diff = Math.round((day - today0) / 864e5);
     const label = diff === 0 ? 'Today · ' + fmtDay(day) : diff === 1 ? 'Tomorrow · ' + fmtDay(day) : fmtDay(day);
     put(day.toISOString(), label, t);
@@ -1224,6 +1286,14 @@ const NAV_IC = {
   font: svg('<path d="M2 13l3.6-10h.8L10 13M3.3 9.6h5.4"/><circle cx="12.4" cy="10.6" r="2"/><path d="M14.4 8.6V13"/>'),
   tool: svg('<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>'),
 };
+const NIC = {
+  plate: svg('<rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M2.5 9h3l1 1.600h3l1-1.600h3"/>'),
+  waiting: svg('<path d="M4.500 2.500h7M4.500 13.500h7"/><path d="M5.500 2.500c0 3 5 3.500 5 5.500s-5 2.500-5 5.500M10.500 2.500c0 3-5 3.500-5 5.500s5 2.500 5 5.500"/>'),
+  later: svg('<rect x="2.500" y="3.500" width="11" height="10" rx="1.500"/><path d="M2.500 6.500h11M5.500 2v2.500M10.500 2v2.500"/>'),
+  folder: svg('<path d="M2 12V4.500A1 1 0 013 3.500h3l1.500 1.700H13a1 1 0 011 1V12a1 1 0 01-1 1H3a1 1 0 01-1-1z"/>'),
+  done: svg('<circle cx="8" cy="8" r="5.800"/><path d="M5.500 8.200l1.800 1.800 3.300-3.700"/>'),
+  archived: svg('<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6a1 1 0 001 1h8a1 1 0 001-1V6M6.500 8.700h3"/>'),
+};
 const toolIcon = (t) => /review desk/i.test(t.name) ? NAV_IC.desk : /design check/i.test(t.name) ? NAV_IC.check : /extract|image/i.test(t.name) ? NAV_IC.images : /font/i.test(t.name) ? NAV_IC.font : NAV_IC.tool;
 const closeSide = () => { document.getElementById('side')?.classList.remove('open'); document.body.classList.remove('side-open'); };
 const ICON_GRID = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>';
@@ -1637,10 +1707,9 @@ function copyPage(mode) {
   const day = (t) => (sched ? (sendDate(t) ? dayStart(sendDate(t)) : null) : dueDate(t));
   const g = { overdue: open.filter((t) => day(t) && day(t) < t0), today: open.filter((t) => day(t) && +day(t) === +t0), week: open.filter((t) => day(t) && day(t) > t0 && day(t) <= wk) };
   g.later = open.filter((t) => !day(t) || day(t) > wk);
-  const since = Date.now() - 7 * 864e5;
   const doneL = (work ? [...S.tasks.values()].filter((t) => wkMine(t) && S.wkAct?.m.has(t.id) && wkPast(t, 'design_needed'))
     : sched ? [...S.tasks.values()].filter((t) => !t.archived && S.wkAct?.[doneKey]?.has(t.id) && wkPast(t, upload ? UPLOAD : review ? gateKey(t) : client ? CLIENT : READY))
-    : [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= since && cpMain(t))).filter(bf)
+    : [...S.tasks.values()].filter((t) => t.status !== COPY && !t.archived && t.copy_approved_at && new Date(t.copy_approved_at) >= wkStart() && cpMain(t))).filter(bf)
     .sort((a, b) => sched ? new Date(S.wkAct?.[doneKey].get(b.id)) - new Date(S.wkAct?.[doneKey].get(a.id)) : work ? new Date(S.wkAct?.m.get(b.id)) - new Date(S.wkAct?.m.get(a.id)) : new Date(b.copy_approved_at) - new Date(a.copy_approved_at));
   const mineIds = (work || sched) ? new Set([...open, ...doneL].map((t) => t.brand_id)) : null;
   const brands = S.brands.filter((b) => !b.archived && ((work || sched) ? mineIds.has(b.id) || c.brands.has(b.id) : (b.brand_group || 'main') === 'main')).sort((a, b) => a.name.localeCompare(b.name));
@@ -1655,8 +1724,8 @@ function copyPage(mode) {
         ${brands.map((b) => `<label class="cp-opt" data-nm="${esc(b.name.toLowerCase())}" ${c.bq && !b.name.toLowerCase().includes(c.bq.trim().toLowerCase()) ? 'style="display:none"' : ''}><input type="checkbox" data-cp-brand="${b.id}" ${c.brands.has(b.id) ? 'checked' : ''}>${brandLogo(b, 24)} ${esc(b.name)}</label>`).join('')}</div>` : ''}</div>
       <div class="cp-filters">${typeChip('', 'All types', '#71717a')}${typeChip('campaign', 'Campaign', CP_TYPES.campaign[1])}${typeChip('flow', 'Flow', CP_TYPES.flow[1])}${typeChip('plain', 'Plain text', CP_TYPES.plain[1])}</div>
       <label class="search cp-search">${ICON.search}<input placeholder="Search" data-cp-find data-keep="cpfind" aria-label="Search this page" value="${esc(c.q || '')}"></label></div>
-    <div class="cp-stats">${stat(g.overdue.length, sched ? 'Past send date' : 'Overdue', 'red', 'overdue')}${stat(g.today.length, sched ? 'Sends today' : 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, work || sched ? 'Done this week' : 'Done in 7 days', 'ok', 'done')}</div>
-    ${grp('overdue', sched ? 'Past send date' : 'Overdue', g.overdue, 'red')}${grp('today', sched ? 'Sends today' : 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', upload ? 'Done · uploaded this week' : review ? 'Done · approved this week' : client ? 'Done · client approved this week' : sched ? 'Done · scheduled this week' : work ? 'Done this week · starts again every Monday' : 'Done · copy approved in the last 7 days', doneL, 'ok', true)}
+    <div class="cp-stats">${stat(g.overdue.length, sched ? 'Past send date' : 'Overdue', 'red', 'overdue')}${stat(g.today.length, sched ? 'Sends today' : 'Due today', 'amber', 'today')}${stat(g.week.length, 'Next 7 days', 'blue', 'week')}${stat(doneL.length, 'Done this week', 'ok', 'done')}</div>
+    ${grp('overdue', sched ? 'Past send date' : 'Overdue', g.overdue, 'red')}${grp('today', sched ? 'Sends today' : 'Due today', g.today, 'amber')}${grp('week', 'Next 7 days', g.week, 'blue')}${grp('later', 'Later', g.later, 'grey')}${grp('done', upload ? 'Done · uploaded this week' : review ? 'Done · approved this week' : client ? 'Done · client approved this week' : sched ? 'Done · scheduled this week' : work ? 'Done this week · starts again every Monday' : 'Done · copy approved this week', doneL, 'ok', true)}
   </div>`;
 }
 document.addEventListener('change', (e) => {
@@ -1693,7 +1762,6 @@ function dashboardPage() {
   const thisWeek = open.filter((t) => { const d = sendDate(t); return d && d >= today0 && d < week; });
   if (!S.doneStats || Date.now() - S.doneStats.at > 120000) loadDoneStats();
   const doneRows = (S.doneStats?.rows || []).filter((t) => !g || brandOf(t.brand_id)?.brand_group === g);
-  const done7 = doneRows.filter((t) => new Date(t.completed_at) >= addDays(today0, -6));
   const unassigned = open.filter((t) => !t.assignees.length);
 
   const tile = (label, value, note, href, warn) => `<a class="tile" ${href ? `href="${href}"` : ''}><span class="tile-k">${label}</span><span class="tile-v ${warn && value ? 'late' : ''}">${value}</span><span class="tile-n">${note}</span></a>`;
@@ -1706,16 +1774,16 @@ function dashboardPage() {
 
   // pipeline by status
   const flow = [...S.statuses].sort((a, b) => a.position - b.position).filter((s) => !s.is_done && (!s.brand_group || !g || s.brand_group === g));
-  const statusRows = flow.filter((s) => s.key !== COPY).map((s) => ({ label: s.label, value: open.filter((t) => t.status === s.key).length, color: s.color, icon: `<span class="dot" style="--c:${esc(s.color)}"></span>` }));
+  const statusRows = flow.filter((s) => s.key !== COPY).map((s) => ({ label: s.label, value: open.filter((t) => t.status === s.key).length, color: s.color, href: `#/all/s-${s.key}`, icon: `<span class="dot" style="--c:${esc(s.color)}"></span>` }));
   const sMax = Math.max(1, ...statusRows.map((r) => r.value));
 
   // workload by person
   const people = S.profiles.filter((p) => p.active);
   const personRows = people.map((p) => {
     const mine = open.filter((t) => t.assignees.includes(p.id));
-    return { label: p.name, value: mine.length, late: mine.filter(isLate).length, icon: `<span class="av">${esc(initials(p.name))}</span>` };
+    return { label: p.name, value: mine.length, late: mine.filter(isLate).length, href: `#/all/p-${p.id}`, icon: `<span class="av">${esc(initials(p.name))}</span>` };
   }).sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
-  personRows.push({ label: 'Unassigned', value: unassigned.length, late: unassigned.filter(isLate).length, icon: '<span class="av">–</span>' });
+  personRows.push({ label: 'Unassigned', value: unassigned.length, late: unassigned.filter(isLate).length, href: '#/all/p-none', icon: '<span class="av">–</span>' });
   const pMax = Math.max(1, ...personRows.map((r) => r.value));
 
   // by brand
@@ -1738,9 +1806,9 @@ function dashboardPage() {
   return `<div class="dash">
     <div class="tiles">
       ${tile('Open tasks', open.length, 'not complete yet', '#/all')}
-      ${tile('Overdue', late.length, 'past their due date', '#/today', true)}
-      ${tile('Sending in 7 days', thisWeek.length, 'from today', '#/all')}
-      ${tile('Finished in 7 days', done7.length, 'moved to Complete', '')}
+      ${tile('Overdue', late.length, 'past the due or send date', '#/today/overdue', true)}
+      ${tile('Sending in 7 days', thisWeek.length, 'from today', '#/all/week')}
+      ${tile('Waiting on you', myQueue().flatMap((q) => q.list).filter(inGroup).length, 'your steps, all in My tasks', '#/mine')}
     </div>
     <div class="panels">
       <section class="panel"><h3>Where work is</h3><p class="panel-sub">Open tasks by status</p>${bars(statusRows, sMax)}</section>
@@ -1852,9 +1920,9 @@ function finder() {
   const bg = el.querySelector('.modal-bg'); bg.addEventListener('mousedown', (ev) => { S.downOnBackdrop = ev.target === ev.currentTarget; });
   const q = document.getElementById('fq'); q.focus();
   const admin = isAdmin();
-  const pages = [['Due soon', '#/today', NAV_IC.soon], ['My tasks', '#/mine', NAV_IC.mine], ['All tasks', '#/all', NAV_IC.all]].concat(dcShown() ? [['Check design', '#/check', NAV_IC.check]] : [])
+  const pages = (admin ? [['Due soon', '#/today', NAV_IC.soon]] : []).concat([['My tasks', '#/mine', NAV_IC.mine], ['All tasks', '#/all', NAV_IC.all]]).concat(dcShown() ? [['Check design', '#/check', NAV_IC.check]] : [])
     .concat(admin ? [['Emails to review', '#/review', NAV_IC.check], ['Copy needed', '#/copy', NAV_IC.all], ['Client review', '#/client', NAV_IC.soon], ['Emails to upload', '#/upload', NAV_IC.upload], ['Emails to schedule', '#/sched', NAV_IC.soon], ['Dashboard', '#/dashboard', NAV_IC.dashboard], ['Performance', '#/performance', NAV_IC.dashboard], ['Brands, links & tools', '#/brands', NAV_IC.brands], ['Team', '#/team', NAV_IC.team]]
-      .concat(S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => [p.name + ' · work', '#/work/' + p.id, NAV_IC.mine])) : [['My dashboard', '#/work', NAV_IC.dashboard]])
+      .concat(S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => [p.name + "'s dashboard", '#/work/' + p.id, NAV_IC.mine])) : [['My dashboard', '#/work', NAV_IC.dashboard]])
     .concat(S.mine ? [['Personal Tasks', '#/personal', NAV_IC.lock], ['Agency toolkit', '#/personal/toolkit', NAV_IC.tool]] : []);
   let old = []; let oldFor = ''; let timer = null;
   const words = () => q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -2018,7 +2086,7 @@ function endDrag(e, cancel) {
   markSpot(d, null);
   suppressClick = true; setTimeout(() => { suppressClick = false; }, 50);
   if (!spot) return;
-  if (spot.date) { if (S.route.page === 'personal') { if (pget(d.id)?.due_date !== spot.date) psave([d.id], { due_date: spot.date }); } else moveToDate(d.id, spot.date); return; }
+  if (spot.date) { moveToDate(d.id, spot.date); return; }
   if (!spot.row) { setStatus(d.id, spot.status); return; }
   const ids = [...spot.box.querySelectorAll('.row[data-drag], .card[data-drag]')].map((n) => n.dataset.drag).filter((x) => x !== d.id);
   const at = ids.indexOf(spot.row.dataset.drag); if (at < 0) return;
@@ -2031,8 +2099,7 @@ function dropSlot(d, cancel) {
   const moved = !cancel && col && (body !== d.origin.body || d.card.nextElementSibling !== d.origin.next);
   const ids = moved ? [...body.querySelectorAll(':scope > .card[data-drag]')].map((n) => n.dataset.drag) : [];
   document.getElementById('content')._html = null;   // cards were moved by hand, so draw the board afresh
-  if (moved && col.dataset.pcol) pplace(d.id, col.dataset.pcol, ids);
-  else if (moved) placeTask(d.id, col.dataset.col, ids);
+  if (moved) placeTask(d.id, col.dataset.col, ids);
   scheduleRender();
 }
 let suppressClick = false;
@@ -2292,7 +2359,7 @@ async function duplicateTask(id) {
 
 function bulkBar() {
   const el = document.getElementById('bulk'); if (!el) return;
-  if (S.route.page === 'personal') { personalBulk(el); return; }
+  if (S.route.page === 'personal') { paint(el, ''); document.body.classList.remove('selecting'); return; }
   const ids = [...S.sel].filter((id) => getTask(id));
   if (!ids.length) { paint(el, ''); document.body.classList.remove('selecting'); return; }
   document.body.classList.add('selecting');
@@ -2386,10 +2453,6 @@ const navOrder = (items) => {
   if (saved.length && !saved.includes('upload')) {
     const at = saved.indexOf('sched'); saved.splice(at < 0 ? saved.length : at, 0, 'upload'); localStorage.setItem('pm.navorder', JSON.stringify(saved));
   }
-  // same for "Check design": just under My tasks
-  if (saved.length && !saved.includes('check')) {
-    const at = saved.indexOf('mine'); saved.splice(at < 0 ? 0 : at + 1, 0, 'check'); localStorage.setItem('pm.navorder', JSON.stringify(saved));
-  }
   const rank = (k) => { const i = saved.indexOf(k); return i < 0 ? 999 : i; };
   return items.filter(([, h]) => h).map(([k, h], i) => [k, h, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[2] - b[2])
     .map(([k, h]) => h.replace('<div class="nav-row', `<div draggable="true" data-nk="${k}" class="nav-row`)).join('');
@@ -2435,24 +2498,24 @@ function renderSide() {
     <div class="side-scroll">
     <nav id="topnav">
       ${navOrder([
-        ['today', nav('#/today', 'Due soon', count(needsNow), r.page === 'today', NAV_IC.soon)],
-        ['mine', nav('#/mine', 'My tasks', count((t) => t.assignees.includes(uid)), r.page === 'mine', NAV_IC.mine)],
-        ['work', !isAdmin() ? nav('#/work', 'My dashboard', wkCount(S.me.id) || '', r.page === 'work', NAV_IC.dashboard) : ''],
-        ['check', dcShown() ? nav('#/check', 'Check design', '', r.page === 'check', NAV_IC.check) : ''],
+        ['today', isAdmin() ? nav('#/today', 'Due soon', count(needsNow), r.page === 'today', NAV_IC.soon) : ''],
+        ['mine', nav('#/mine', 'My tasks', (isAdmin() ? myQueue().reduce((n, q) => n + q.list.length, 0) : wkCount(uid)) || '', r.page === 'mine', NAV_IC.mine)],
+        ['work', !isAdmin() ? nav('#/work', 'My dashboard', '', r.page === 'work', NAV_IC.dashboard) : ''],
         ['review', isAdmin() ? nav('#/review', 'Emails to review', toReview().length || '', r.page === 'review', NAV_IC.desk) : ''],
         ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
         ['client', isAdmin() ? nav('#/client', 'Client review', withClient().length || '', r.page === 'client', NAV_IC.soon) : ''],
         ['upload', isAdmin() ? nav('#/upload', 'Emails to upload', toUpload().length || '', r.page === 'upload', NAV_IC.upload) : ''],
         ['sched', isAdmin() ? nav('#/sched', 'Emails to schedule', toSchedule().length || '', r.page === 'sched', NAV_IC.soon) : ''],
         ['all', nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)],
-        ['personal', S.mine ? nav('#/personal', 'Personal Tasks', S.mineList.filter((t) => !t.done && !t.archived).length || '', r.page === 'personal', NAV_IC.lock) : '']
+        ['personal', S.mine ? nav('#/personal', 'Personal Tasks', pcount('plate') || '', r.page === 'personal', NAV_IC.lock) : '']
       ])}
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
       i === 0 && isAdmin() ? '<button data-act="newBrand" title="Add brand">+</button>' : '')).join('')}
-    ${S.tools.some((t) => !t.admin_only) ? section('tools', 'Tools', S.tools.filter((t) => !t.admin_only && !(dcOn() && /^email design check$/i.test(t.name))).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')) : ''}
+    ${section('tools', 'Tools', (dcShown() ? nav('#/check', 'Check design', '', r.page === 'check', NAV_IC.check) : '')
+      + S.tools.filter((t) => !t.admin_only && !(dcOn() && /^email design check$/i.test(t.name))).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join(''))}
+    ${isAdmin() ? section('designers', 'Designers', S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => nav('#/work/' + p.id, esc(p.name), wkCount(p.id) || '', r.page === 'work' && r.id === p.id, NAV_IC.mine)).join('')) : ''}
     ${isAdmin() ? section('admin', 'Only you (admin)', nav('#/dashboard', 'Dashboard', '', r.page === 'dashboard', NAV_IC.dashboard)
-      + S.profiles.filter((p) => p.active && p.role !== 'admin').map((p) => nav('#/work/' + p.id, esc(p.name) + ' · work', wkCount(p.id) || '', r.page === 'work' && r.id === p.id, NAV_IC.mine)).join('')
       + nav('#/performance', 'Performance', S.perf?.flags?.length || '', r.page === 'performance', NAV_IC.dashboard)
       + S.tools.filter((t) => t.admin_only).map((t) => `<div class="nav-row"><a class="nav-item" href="${esc(safeUrl(t.url))}" target="_blank" rel="noopener" title="${esc(t.description || '')}">${toolIcon(t)}<span class="name">${esc(t.name)}</span><span class="count">↗</span></a></div>`).join('')
       + nav('#/brands', 'Brands, links &amp; tools', '', r.page === 'brands', NAV_IC.brands)
@@ -2483,35 +2546,68 @@ function filterBar(showBrand) {
   </div>`;
 }
 
-// greeting + big numbers. Each number is a button that filters the list below it.
+// Due soon: a greeting and numbers, each number is a button that filters the list below it. My tasks (designers): just what is left to design.
 function hero(page) {
-  const personal = page === 'mine';
-  const pool = [...S.tasks.values()].filter((t) => t.status !== COPY && !brandOf(t.brand_id)?.archived && (!personal || t.assignees.includes(S.me.id)));
-  const open = pool.filter((t) => !isDone(t));
-  const t0 = dayStart(new Date()); const t1 = addDays(t0, 1); const t2 = addDays(t0, 2); const t7 = addDays(t0, 7);
-  const between = (a, b) => open.filter((t) => { const d = sendDate(t); return d && d >= a && d < b; }).length;
-  const late = open.filter(isLate).length; const today = between(t0, t1); const tomorrow = between(t1, t2);
-  const done = pool.filter((t) => isDone(t) && t.completed_at && new Date(t.completed_at) >= addDays(t0, -6)).length;
-  const count = personal ? open.length : open.filter(needsNow).length;
-  const line = !count ? 'You are all clear.' : personal ? `${count} task${count > 1 ? 's' : ''} on your plate.` : `${count} task${count > 1 ? 's' : ''} need attention.`;
-  const tile = (key, label, n, hint, cls = '') => {
-    const on = key === 'none-who' ? S.f.who === 'none' : key && S.f.when === key;
-    const tag = key === null ? 'div' : 'button';
-    return `<${tag} class="stat ${n && cls ? cls : ''} ${on ? 'on' : ''}" ${key === null ? '' : `data-tile="${key}" aria-pressed="${!!on}"`}><span class="stat-label">${label}</span><b>${n}</b><span class="stat-hint">${hint}</span></${tag}>`;
-  };
-  return `<section class="hero ${late ? 'has-late' : ''}">
+  const t0 = dayStart(new Date()); const t1 = addDays(t0, 1); const t2 = addDays(t0, 2);
+  const hello = (late, line, more) => `<section class="hero ${late ? 'has-late' : ''}">
     <div class="hero-chip"><i></i>${esc(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }))}</div>
-    <h1>${esc((S.me.name || '').trim().split(/\s+/)[0] || 'Hello')},<br><em>${line}</em></h1>
-    <div class="stats">
-      
-      ${personal ? tile('', 'My tasks', open.length, 'Assigned to you') : ''}
-      ${tile('overdue', 'Overdue', late, 'Past due date', 'bad')}
-      ${tile('today', 'Today', today, 'Sends today', 'warn')}
-      ${tile('tomorrow', 'Tomorrow', tomorrow, 'Sends tomorrow')}
-      ${personal ? tile('week', 'Next 7 days', between(t0, t7), 'Including today') : tile('none-who', 'Unassigned', open.filter((t) => !t.assignees.length).length, 'Nobody on it')}
-      ${tile(null, 'Done', done, 'Last 7 days', 'good')}
-    </div>
-  </section>`;
+    <h1>${esc((S.me.name || '').trim().split(/\s+/)[0] || 'Hello')},<br><em>${line}</em></h1>${more}</section>`;
+  if (page === 'mine') {
+    const list = [...S.tasks.values()].filter((t) => t.status === 'design_needed' && !t.archived && !brandOf(t.brand_id)?.archived && t.assignees.includes(S.me.id));
+    const late = list.filter(isLate).length; const week = list.filter((t) => { const d = dueDate(t); return d && !isLate(t) && d <= addDays(t0, 7); }).length;
+    const bits = [late ? `${late} overdue` : '', week ? `${week} due in the next 7 days` : ''].filter(Boolean).join(', ');
+    return hello(late, list.length ? `${list.length} design${list.length > 1 ? 's' : ''} to finish.` : 'no designs to finish.', bits ? `<p class="hero-note">${bits}</p>` : '');
+  }
+  const open = [...S.tasks.values()].filter((t) => t.status !== COPY && !brandOf(t.brand_id)?.archived && needsNow(t));
+  const between = (a, b) => open.filter((t) => { const d = sendDate(t); return d && d >= a && d < b; }).length;
+  const late = open.filter(isLate).length;
+  const tile = (key, label, n, hint, cls = '') => {
+    const on = key === 'none-who' ? S.f.who === 'none' : S.f.when === key;
+    return `<button class="stat ${n && cls ? cls : ''} ${on ? 'on' : ''}" data-tile="${key}" aria-pressed="${!!on}"><span class="stat-label">${label}</span><b>${n}</b><span class="stat-hint">${hint}</span></button>`;
+  };
+  return hello(late, !open.length ? 'you are all clear.' : `${open.length} task${open.length > 1 ? 's need' : ' needs'} attention.`, `<div class="stats">
+      ${tile('overdue', 'Overdue', late, 'Past the due or send date', 'bad')}
+      ${tile('today', 'Today', between(t0, t1), 'Sends today', 'warn')}
+      ${tile('tomorrow', 'Tomorrow', between(t1, t2), 'Sends tomorrow')}
+      ${tile('none-who', 'Unassigned', open.filter((t) => !t.assignees.length).length, 'Nobody on it')}
+    </div>`);
+}
+// ---- My tasks for the admin: every step that waits for you, what to do there, and how soon
+const bySend = (t) => sendDate(t) && dayStart(sendDate(t));
+function myQueue() {
+  const q = [
+    { key: 'review', name: 'Emails to review', title: 'Check designs', how: 'Approve each one, or ask for changes.', list: toReview(), day: bySend, verb: 'sends' },
+    { key: 'copy', name: 'Copy needed', title: 'Write copy', how: 'Write it, then hand it to the designer.', list: cpAll(), day: dueDate, verb: 'due' },
+    { key: 'client', name: 'Client review', title: 'Get client approval', how: 'Copy the message, send it to the client, then press Client approved.', list: withClient(), day: bySend, verb: 'sends' },
+    { key: 'upload', name: 'Emails to upload', title: 'Upload emails', how: 'Upload each one as a draft, then press Mark uploaded.', list: toUpload(), day: bySend, verb: 'sends' },
+    { key: 'sched', name: 'Emails to schedule', title: 'Schedule emails', how: 'Schedule it in Klaviyo, then press Mark scheduled.', list: toSchedule(), day: bySend, verb: 'sends' },
+  ];
+  const seen = new Set(q.flatMap((x) => x.list.map((t) => t.id)));
+  q.push({ key: 'own', list: [...S.tasks.values()].filter((t) => t.status !== COPY && !isDone(t) && !t.archived && !brandOf(t.brand_id)?.archived && !withPartner(t) && t.assignees.includes(S.me.id) && !seen.has(t.id)), day: dueDate, verb: 'due' });
+  return q;
+}
+const inDays = (d) => { const n = Math.round((d - dayStart(new Date())) / 864e5); return n < -1 ? `${-n} days late` : n === -1 ? '1 day late' : n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`; };
+function todoPage() {
+  const q = myQueue(); const emails = q.reduce((n, x) => n + x.list.length, 0); const t0 = dayStart(new Date());
+  const row = (href, n, title, how, when, cls = '') => `<a class="todo-row" href="${href}"><b class="todo-n">${n}</b><span class="todo-main"><b>${title}</b><span>${how}</span></span><span class="todo-when ${cls}">${when}</span><span class="todo-go">›</span></a>`;
+  const next = (x) => {
+    const t = x.list.filter((y) => x.day(y)).sort((a, b) => x.day(a) - x.day(b))[0]; if (!t) return ['No send date', ''];
+    const d = x.day(t); const rel = inDays(d);
+    return [`${esc(brandOf(t.brand_id)?.name || '')} ${d < t0 ? 'is ' : x.verb + ' '}${rel}`, d < t0 ? 'late' : +d === +t0 ? 'today' : ''];
+  };
+  const steps = q.filter((x) => x.key !== 'own' && x.list.length).map((x) => row('#/' + x.key, x.list.length, x.title, x.how, ...next(x))).join('');
+  const own = q.find((x) => x.key === 'own').list.map((t) => { const d = dueDate(t); return row('#/mine/t/' + t.id, '1', esc(cleanTitle(t)), esc(stepFor(t)), d ? `${esc(brandOf(t.brand_id)?.name || '')} ${d < t0 ? 'is ' : 'due '}${inDays(d)}` : esc(brandOf(t.brand_id)?.name || ''), d && d < t0 ? 'late' : ''); }).join('');
+  const plate = S.mine ? S.mineList.filter((t) => !t.archived && pbucket(t) === 'plate') : []; const pl = plate.filter(pLate).length; const pt = plate.filter((t) => t.due_date === ymd(new Date())).length;
+  const personal = plate.length ? row('#/personal', plate.length, 'Personal Tasks', 'Your own list, away from the brands.', [pl ? `${pl} overdue` : '', pt ? `${pt} due today` : ''].filter(Boolean).join(', ') || 'Nothing due today', pl ? 'late' : pt ? 'today' : '') : '';
+  const clear = q.filter((x) => x.name && !x.list.length).map((x) => x.name);
+  const des = [...S.tasks.values()].filter((t) => t.status === 'design_needed' && !t.archived && !brandOf(t.brand_id)?.archived && !t.assignees.includes(S.me.id)); const dl = des.filter(isLate).length;
+  const ltv = [...S.tasks.values()].filter((t) => withPartner(t) && !t.archived && !brandOf(t.brand_id)?.archived).length;
+  const wait = (des.length ? row('#/all/s-design_needed', des.length, 'With your designers', 'They are designing these now.', dl ? `${dl} late` : 'On time', dl ? 'late' : '') : '')
+    + (ltv ? row('#/all/s-design_completed~ltv', ltv, 'With LTV Lab', 'You approved the design. LTV Lab approves it next.', '') : '');
+  return `<div class="todo"><h1>${emails ? `${emails} email${emails > 1 ? 's need' : ' needs'} you` : 'No emails need you right now'}</h1>
+    ${steps || own || personal ? `<div class="todo-box">${steps}${own}${personal}</div>` : ''}
+    ${clear.length ? `<p class="todo-clear">Nothing waiting in ${clear.length > 1 ? clear.slice(0, -1).join(', ') + ' or ' + clear[clear.length - 1] : clear[0]}.</p>` : ''}
+    ${wait ? `<h2>Waiting on others</h2><div class="todo-box quiet">${wait}</div>` : ''}</div>`;
 }
 // ---- My tasks sections: Emails to schedule, Waiting for your review, Emails for client review
 const QTZ = 'Asia/Qatar';
@@ -2539,7 +2635,6 @@ function clientLink(t) {
 function pickTile(key) {
   if (key === 'none-who') S.f.who = S.f.who === 'none' ? '' : 'none';
   else S.f.when = S.f.when === key ? '' : key;
-  if (S.route.page === 'mine') { S.f.status = 'open'; if (!key) S.f.when = ''; }
   S.sel.clear(); render();
 }
 
@@ -2548,19 +2643,14 @@ function renderMain() {
   const r = S.route; const top = document.getElementById('top'); const content = document.getElementById('content');
   const menu = `<button class="btn small menu-btn" data-act="menu" aria-label="Menu">☰</button>`;
   // a soft entrance when you move to another page, not on every refresh
-  const view = r.page + '/' + (r.id || '') + '/' + S.view;
+  const view = r.page + '/' + (r.page === 'personal' ? '' : r.id || '') + '/' + S.view;
   if (view !== lastView) {
     lastView = view; content.classList.remove('enter'); void content.offsetWidth; content.classList.add('enter');
     clearTimeout(renderMain.t); renderMain.t = setTimeout(() => content.classList.remove('enter'), 600);
   }
   if (r.page === 'personal') {
     if (!S.mine) { go('#/mine'); return; }
-    const kit = r.id === 'toolkit';
-    paint(top, `<div class="topbar">${menu}<h2>Personal Tasks</h2><span class="spacer"></span>
-      ${kit ? `<button class="btn" data-act="klinks">${S.plinks ? 'Done' : 'Edit links'}</button>` : '<button class="btn primary" data-act="pnew">New task</button>'}</div>
-      <div class="subline"><span class="badge">Only you</span></div>${personalToolbar(kit)}`);
-    paint(content, kit ? toolkit() : personalMain());
-    const box = content.querySelector('form[data-pform] input'); if (box && box.value !== S.pdraft) box.value = S.pdraft;
+    renderNotes(top, content, menu);
     return;
   }
   if (r.page === 'team') { paint(top, `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`); paint(content, teamPage()); return; }
@@ -2620,8 +2710,12 @@ function renderMain() {
       <div class="subline"><span>Live numbers for ${S.dashGroup === 'ltv' ? 'LTV Lab brands only' : S.dashGroup === 'main' ? 'main brands only' : 'all brands'}. Only admins can see this page.</span></div><div class="toolbar" style="padding-top:8px"></div>`);
     paint(content, dashboardPage()); return;
   }
+  if (r.page === 'mine' && isAdmin()) {
+    paint(top, `<div class="topbar">${menu}<h2>My tasks</h2><span class="spacer"></span><button class="btn primary" data-act="newTask" title="New task (N)">New task</button></div>`);
+    paint(content, todoPage()); return;
+  }
   let title = 'Due soon'; let sub = '';
-  if (r.page === 'all') title = 'All tasks';
+  if (r.page === 'all') title = S.f.when === 'week' ? 'Sending in the next 7 days' : !['open', 'all', 'archived'].includes(S.f.status) && !doneKeys().has(S.f.status) ? statusOf(S.f.status).label : 'All tasks';
   if (r.page === 'mine') title = 'My tasks';
   const withHero = r.page === 'today' || r.page === 'mine';
   if (r.page === 'brand') {
@@ -2678,7 +2772,7 @@ function listView(list) {
     <div class="rows">${g.items.map((t) => `<div class="row ${S.route.task === t.id ? 'sel' : ''} ${S.sel.has(t.id) ? 'picked' : ''}" data-open="${t.id}" ${arch ? '' : `data-drag="${t.id}"`}>
       <button class="pick" data-pick="${t.id}" aria-label="Select task"></button>
       ${dot(t, !arch)}
-      <span class="title" title="${esc(t.title)}">${esc(cleanTitle(t))}</span>
+      <span class="title" title="${esc(t.title)}">${esc(cleanTitle(t))}${stepLine(t)}</span>
       ${linkBtn(t)}
       ${kind(t)}${flag(t.priority)}
       <span class="meta">
@@ -2703,7 +2797,7 @@ function boardView(list) {
       <div class="col-body">${items.map((t) => { const cover = coverUrl(t.cover_path); return `<div class="card ${S.route.task === t.id ? 'sel' : ''}" data-open="${t.id}" data-drag="${t.id}">
         ${t.cover_path ? `<div class="cover">${cover ? `<img src="${esc(cover)}" alt="Design preview" loading="lazy" draggable="false">` : ''}</div>` : ''}
         ${kind(t)}
-        <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>
+        <div class="t">${flag(t.priority)} ${esc(cleanTitle(t))}</div>${stepLine(t)}
         ${S.route.page === 'brand' ? '' : `<span class="brand">${brandLogo(brandOf(t.brand_id), 14)}${esc(brandOf(t.brand_id)?.name || '')}</span>`}
         ${cardFoot(t)}${linkBtn(t)}</div>`; }).join('')}</div>
       ${qaddRow('s:' + s.key)}</div>`;
@@ -2744,7 +2838,7 @@ function renderDrawer() {
   const el = document.getElementById('drawer');
   const id = S.route.task;
   if (!id) { paint(el, ''); el.dataset.task = ''; return; }
-  if (S.route.page === 'personal') { renderPersonalDrawer(el); return; }
+  if (S.route.page === 'personal') { paint(el, ''); el.dataset.task = ''; return; }   // a note opens inside the page
   const t = getTask(id);
   if (!t) {
     paint(el, `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb"></span><button class="btn small ghost" data-act="closeTask">Close</button></div>
@@ -2802,7 +2896,7 @@ function renderDrawer() {
 
       <div class="fields">
         <div class="fld"><div class="fld-cap">Send date</div><span class="time-pair"><input type="date" data-field="send_date" value="${inp.date}"><input type="time" data-field="send_time" value="${inp.time}" ${inp.date ? '' : 'disabled'}></span></div>
-        <div class="fld"><div class="fld-cap">Due date</div><span class="time-pair"><input type="date" data-field="due_date" class="due-input ${dueCls(t)}" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></span><span class="due-note">${t.send_at ? '10 days before the send date' : 'Add a send date and this fills in'}</span></div>
+        <div class="fld"><div class="fld-cap">Due date</div><span class="time-pair"><input type="date" data-field="due_date" class="due-input ${dueCls(t)}" value="${t.due_at ? toInputs({ send_at: t.due_at, send_time_set: false }).date : ''}"></span><span class="due-note">${dueNote(t)}</span></div>
       </div>
       <div class="fld wide"><div class="fld-cap">Members</div><div class="people">${team.map((p) => `<label class="${t.assignees.includes(p.id) ? 'on' : ''}"><input type="checkbox" data-assign="${p.id}" ${t.assignees.includes(p.id) ? 'checked' : ''}><span class="av">${esc(initials(p.name))}</span>${esc(p.name.split(' ')[0])}</label>`).join('')}</div></div>
 
@@ -3435,8 +3529,7 @@ document.addEventListener('input', (e) => {
   if (el.id === 'cbody') { S.cdraft = el.value; return; }
   if (el.closest?.('form[data-pform]')) { S.pdraft = el.value; return; }
   if (el.dataset.pq) { S.pq = el.value; scheduleRender(); return; }
-  if (el.id === 'pcbody') { S.pcdraft = el.value; return; }
-  if (el.dataset.pfield) { if (el.dataset.pfield === 'title') autoGrow(el); if (el.dataset.pfield === 'title' || el.dataset.pfield === 'notes') pfield(el, 800); return; }
+  if (el.dataset.pfield) { if (/^(title|notes)$/.test(el.dataset.pfield)) ngrow(el); if (el.dataset.pfield === 'title' || el.dataset.pfield === 'notes') pfield(el, 800); return; }
   if (el.closest?.('.main-edit')) { S.linkDraft = el.value; return; }
   if (el.id === 'cedit') { S.editDraft = el.value; return; }
   if (el.closest?.('.qadd') && el.name === 'title') { S.qaddDraft = el.value; return; }
@@ -3502,42 +3595,36 @@ document.addEventListener('focusout', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
-  if (S.loaded && !e.metaKey && !e.ctrlKey && !e.altKey && !S.route.task && !document.getElementById('modal')?.innerHTML && !e.target.closest?.('input, textarea, select, [contenteditable]')) {
-    if (e.key === 'n') { e.preventDefault(); S.route.page === 'personal' ? personalModal() : newTaskModal(); return; }
+  if (S.loaded && !e.metaKey && !e.ctrlKey && !e.altKey && (!S.route.task || S.route.page === 'personal') && !document.getElementById('modal')?.innerHTML && !e.target.closest?.('input, textarea, select, [contenteditable]')) {
+    if (e.key === 'n') { e.preventDefault(); S.route.page === 'personal' ? pact('pnew') : newTaskModal(); return; }
     if (e.key === '/') { e.preventDefault(); const x = document.querySelector('[data-keep="search"], [data-keep="cpfind"], [data-keep="psearch"]'); if (x) x.focus(); else finder(); return; }
+    if (S.route.page === 'personal' && /^Arrow(Up|Down)$/.test(e.key) && S.nids.length) {
+      e.preventDefault(); const i = S.nids.indexOf(S.route.task); const n = S.nids[i < 0 ? 0 : Math.min(S.nids.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+      go(nhref(nkey(), n)); render(); document.querySelector('.nt-row.on')?.scrollIntoView({ block: 'nearest' }); return;
+    }
   }
   if (e.key === 'Enter' && e.target.classList?.contains('title-top')) { e.preventDefault(); e.target.blur(); return; }
   if (e.key === 'Escape') {
-    if (e.target.closest?.('form[data-pform]')) { S.padd = null; S.pdraft = ''; render(); return; }
+    if (e.target.closest?.('form[data-pform]')) { S.pdraft = ''; e.target.value = ''; e.target.blur(); return; }
     if (e.target.closest?.('.main-edit')) { S.editLink = null; S.linkDraft = undefined; render(); return; }
-    if (e.target.matches?.('#cbody, .drawer textarea, .drawer input')) { e.target.blur(); return; }
+    if (e.target.matches?.('#cbody, .drawer textarea, .drawer input, .nt textarea, .nt input, .nt-search input')) { e.target.blur(); return; }
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
     else if (S.qadd) { S.qadd = null; render(); }
     else if (document.getElementById('modal')?.innerHTML) closeModal();
-    else if (S.route.task) closeTask();
+    else if (S.route.task) { if (S.route.page !== 'personal' || innerWidth <= 900) closeTask(); }
     else if (S.sel.size) { S.sel.clear(); render(); }
   }
-  if (e.key === 'Enter' && (e.target.dataset?.field === 'title' || e.target.dataset?.pfield === 'title')) { e.preventDefault(); e.target.blur(); }
-  if (e.target.id === 'pcbody' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); document.getElementById('pcform').requestSubmit(); }
+  if (e.key === 'Enter' && e.target.dataset?.field === 'title') { e.preventDefault(); e.target.blur(); }
+  if (e.key === 'Enter' && e.target.dataset?.pfield === 'title') { e.preventDefault(); editNote(0); }   // like Apple Notes: from the title into the note
 });
 
 document.addEventListener('submit', async (e) => {
   if (e.target.dataset.pform) {
     e.preventDefault();
-    const done = e.target.dataset.pform;
     const input = e.target.elements.title; const title = input.value.trim(); if (!title || S.padding) return;
     S.padding = true; S.pdraft = ''; input.value = '';
-    if (!await addPersonal(title, done)) { S.pdraft = title; const x = document.querySelector('form[data-pform] input'); if (x) x.value = title; }
+    if (!await addPersonal(title)) { S.pdraft = title; input.value = title; }
     S.padding = false; document.querySelector('form[data-pform] input')?.focus(); return;
-  }
-  if (e.target.id === 'pcform') {
-    e.preventDefault();
-    const task = S.route.task; const body = (S.pcdraft || '').trim(); if (!body || S.sending) return;
-    S.sending = true;
-    const r = await sb.from('personal_comments').insert({ task_id: task, body }).select().single();
-    S.sending = false;
-    if (!failed(r)) { S.pcdraft = ''; const x = document.getElementById('pcbody'); if (x) x.value = ''; await loadPersonalComments(task); }
-    return;
   }
   if (e.target.dataset.linkform) { e.preventDefault(); await saveLink(e.target.dataset.linkform, e.target.elements.url.value); return; }
   if (e.target.dataset.qform) { e.preventDefault(); await quickAdd(e.target); return; }
@@ -3567,7 +3654,7 @@ document.addEventListener('change', (e) => {
   if (e.target.id === 'coverFile' && e.target.files[0]) { setPreview(S.route.task, e.target.files[0]); e.target.value = ''; }
 });
 document.addEventListener('paste', (e) => {
-  if (!S.route.task) return;
+  if (!S.route.task || S.route.page === 'personal') return;
   const files = [...(e.clipboardData?.files || [])];
   if (!files.length) return;
   if (e.target.closest?.('.t-side')) { e.preventDefault(); addCommentFiles(files); return; }
@@ -3596,7 +3683,7 @@ document.addEventListener('drop', (e) => {
   if (!e.dataTransfer?.types?.includes('Files')) return;
   e.preventDefault();
   const files = [...e.dataTransfer.files];
-  if (!files.length || !S.route.task) return;
+  if (!files.length || !S.route.task || S.route.page === 'personal') return;
   if (e.target.closest?.('.t-side')) addCommentFiles(files); else setPreview(S.route.task, files[0]);
 });
 document.addEventListener('keydown', (e) => {
@@ -3624,7 +3711,7 @@ const RUNNING = {
   css: new URL(document.querySelector('link[rel=stylesheet][href*="style.css"]')?.href || location.href).searchParams.get('v') || '',
 };
 let updateReady = false; let checkedAt = 0;
-const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || S.padd || S.pcdraft || ptimers.size || S.cfiles.length || S.editComment || S.route.task || S.qadd
+const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || ptimers.size || S.cfiles.length || S.editComment || (S.route.task && S.route.page !== 'personal') || S.qadd
   || document.getElementById('modal')?.innerHTML || document.activeElement?.matches?.('input, textarea, select'));
 async function checkForUpdate() {
   if (updateReady || !RUNNING.app || Date.now() - checkedAt < 60000) return;
@@ -3661,7 +3748,7 @@ async function boot() {
     if (!S.me.active) { renderPending(); return; }
     $app.innerHTML = '<div class="auth"><div class="auth-card"><h1>Loading…</h1></div></div>';
     await loadAll();
-    parseRoute(); lastTask = S.route.task; if (S.route.task) loadTaskExtras(S.route.task);
+    parseRoute(); preset(); lastTask = S.route.task; if (S.route.task) loadTaskExtras(S.route.task);
     subscribe();
     render(); dcPing().catch(() => {});
   } catch (e) {
@@ -3673,7 +3760,7 @@ if (!configured) renderSetup();
 else {
   sb.auth.onAuthStateChange((event) => {
     if (event === 'SIGNED_IN' && !S.loaded) boot();
-    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); S.archived = new Map(); S.archivedLoaded = false; S.olderDoneLoaded = false; S.comments = []; S.activity = []; S.wkAct = null; S.mine = false; S.mineList = []; S.myLinks = []; S.pdraft = ''; S.padd = null; renderAuth(); }
+    if (event === 'SIGNED_OUT') { if (S.channel) sb.removeChannel(S.channel); S.channel = null; S.me = null; S.loaded = false; S.tasks = new Map(); S.archived = new Map(); S.archivedLoaded = false; S.olderDoneLoaded = false; S.comments = []; S.activity = []; S.wkAct = null; S.mine = false; S.mineList = []; S.myLinks = []; S.pdraft = ''; renderAuth(); }
   });
   boot();
 }
