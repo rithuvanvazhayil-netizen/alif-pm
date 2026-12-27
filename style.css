@@ -1569,38 +1569,49 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
 .card .nstep{margin:-2px 0 8px}
 .hero-note{margin:-12px 0 6px;color:var(--muted);font-size:15px}
 
-/* ---------- My tasks: what needs you ---------- */
-.todo{max-width:860px;margin:0 auto;padding:0 0 60px}
-.topbar.mt-top,[data-theme="light"] .topbar.mt-top{padding:34px max(40px,calc((100% - 860px)/2)) 0}
-.topbar.mt-top h2,[data-theme="light"] .topbar.mt-top h2{font-size:26px;font-weight:700;letter-spacing:-.025em}
-.mt-say{margin:0 0 34px;font-size:15px;line-height:1.6;color:var(--muted)}.mt-say b{font-weight:600;color:var(--text)}
-.mt-jump{border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer}.mt-jump:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px}
-.todo-go{color:var(--faint);font-size:18px;line-height:1}
-.todo .late{color:var(--danger)}.todo .warn{color:#b45309}[data-theme="dark"] .todo .warn{color:#f5b942}.todo .ok{color:#15803d}[data-theme="dark"] .todo .ok{color:#4ade80}
-.todo h2{font-size:19px;font-weight:700;letter-spacing:-.015em;color:var(--text);margin:52px 0 18px}
-.mt-sec{scroll-margin-top:16px}.mt-sec+.mt-sec{margin-top:32px}
-.mt-sec h3{font-size:15px;font-weight:600;color:var(--text);margin:0 0 2px;display:flex;gap:8px;align-items:baseline}
-.mt-sec h3 em{font-style:normal;font-weight:500;color:var(--muted)}
-.mt-sec p{font-size:14px;color:var(--muted);margin:0}
-.mt-box{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-top:10px}
-.mt-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:16px;align-items:center;padding:16px 18px;cursor:pointer;color:var(--text);text-decoration:none}
-.mt-row:not(:has(.mt-logo)){grid-template-columns:minmax(0,1fr) auto}
-.mt-row:hover{background:var(--hover)}
-.mt-row+.mt-row,.mt-who+.mt-who{border-top:1px solid var(--line)}
-.mt-logo{display:grid;place-items:center}
-.mt-main{display:grid;gap:3px;min-width:0}
-.mt-t{font-size:14px;font-weight:500;line-height:1.45;overflow-wrap:anywhere;text-wrap:pretty}
-.mt-b{font-size:13px;font-weight:500;color:var(--muted)}.mt-b em{font-style:normal;font-weight:400}.mt-b em::before{content:"·";margin:0 7px;color:var(--faint)}
-.mt-row:not(.now) .mt-acts .btn.primary,[data-theme="light"] .mt-row:not(.now) .mt-acts .btn.primary{background:var(--panel);border-color:var(--line);color:var(--text);font-weight:500}.mt-row:not(.now) .mt-acts .btn.primary:hover{background:var(--hover);opacity:1}
-.mt-sub{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px;color:var(--muted)}
-.mt-sub b{font-weight:500;color:var(--text)}
-.mt-acts{display:flex;gap:6px;align-items:center;justify-content:flex-end}
-.mt-hot{display:flex;gap:14px;justify-content:space-between;padding:7px 18px 7px 66px;font-size:14px;color:var(--text);text-decoration:none}
-.mt-hot span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mt-hot i{font-style:normal;font-size:13px;white-space:nowrap}
-.mt-hot:hover{background:var(--hover)}.mt-hot:last-child{margin-bottom:8px}
-.mt-more{width:100%;border:0;border-top:1px solid var(--line);background:none;color:var(--muted);font:inherit;font-size:14px;padding:12px;cursor:pointer}.mt-more:hover{background:var(--hover);color:var(--text)}
-.mt-foot{margin-top:36px;display:grid;gap:6px}.mt-foot p{margin:0;font-size:14px;color:var(--muted)}.mt-foot a{color:var(--muted);text-decoration:underline;text-underline-offset:3px}.mt-foot a:hover{color:var(--text)}
+/* ---------- My tasks: a short list of jobs, one open at a time ---------- */
+.todo{max-width:720px;margin:0 auto;padding:0 0 80px}
+.topbar.mt-top,[data-theme="light"] .topbar.mt-top{padding:56px max(40px,calc((100% - 720px)/2)) 24px}
+.topbar.mt-top h2,[data-theme="light"] .topbar.mt-top h2{font-size:34px;font-weight:700;letter-spacing:-.03em;line-height:1.15}
+.todo .late{color:var(--danger)}.todo .warn{color:#b45309}[data-theme="dark"] .todo .warn{color:#f5b942}
+.todo h2{font-size:15px;font-weight:600;color:var(--muted);margin:56px 0 8px 25px}
+.todo p{margin:0;font-size:15px;line-height:1.55;color:var(--muted);text-wrap:pretty}
+.todo .mj-clear{font-size:17px}
+.mj-head{width:100%;border:0;background:none;font:inherit;color:var(--text);text-align:left;text-decoration:none;cursor:pointer;display:flex;align-items:center;gap:16px;border-radius:12px}
+.mj-head:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.mj-head b{font-weight:600;min-width:0;overflow-wrap:anywhere}
+.mj-head em{font-style:normal;color:var(--muted);white-space:nowrap}
+.mj-head i,.mj-line i{font-style:normal;font-size:14px;color:var(--muted);white-space:nowrap}
+.mj-head i{margin-left:auto}
+.mj-face{flex:none;width:36px;display:grid;place-items:center}
+.mj-face .av{width:36px;height:36px;font-size:13px}
+.mj .mj-head{min-height:68px;padding:12px 25px;font-size:17px}
+.mj:not(.on) .mj-head b{font-weight:500}
+.mj:not(.on) .mj-head:hover,.mo .mj-head:hover{background:var(--hover)}
+.mj.on{background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 1px 2px rgba(0,0,0,.03),0 12px 32px -12px rgba(0,0,0,.10);margin:0 0 10px}
+.mj:not(:first-child).on{margin-top:10px}
+[data-theme="dark"] .mj.on{border-color:var(--line2);box-shadow:none}
+.mj.on .mj-head{padding:22px 24px 0;min-height:0;font-size:20px;letter-spacing:-.015em}
+.mj.on .mj-body{padding:4px 24px 24px 76px}
+.mj-lines{margin-top:14px}
+.mj-line{display:flex;align-items:center;gap:16px;padding:9px 0}
+.mj-line+.mj-line{border-top:1px solid var(--line)}
+.mj-line a{flex:1;min-width:0;display:flex;align-items:center;gap:12px;color:var(--text);text-decoration:none;font-size:14px;line-height:1.45}
+.mj-line a span:last-child{overflow-wrap:anywhere;text-wrap:pretty}
+.mj-line a:hover span:last-child{text-decoration:underline;text-underline-offset:3px}
+.mj-line .logo-tile{flex:none}
+.mj-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+.mj-acts .btn{height:40px;padding:0 18px;font-size:15px;border-radius:10px}
+.mj-acts .btn.primary{background:var(--text);border-color:var(--text);color:var(--on-text)}
+[data-theme="light"] .mj-acts .btn.ghost,[data-theme="light"] .mt-top .btn.ghost{border-color:transparent}
+.mj-own{display:inline-block;margin:18px 0 0 25px;font-size:14px;color:var(--muted);text-decoration:none}.mj-own:hover{color:var(--text)}
+.mo+.mo{border-top:1px solid var(--line)}
+.mo .mj-head{min-height:56px;padding:8px 25px;font-size:15px;border-radius:0}
+.mo .mj-head b{font-weight:500;min-width:76px}
+.mo .mj-face .av{width:28px;height:28px;font-size:11px}
+.mo-ic svg{width:15px;height:15px}
+.mo .mj-body{padding:0 25px 22px 77px}.mo .mj-lines{margin-top:4px}
+@media (prefers-reduced-motion:no-preference){.mj-body.pop{animation:mjpop .18s ease-out}@keyframes mjpop{from{opacity:0;transform:translateY(-4px)}}}
 
 /* ---------- Personal Tasks: one box, one list ---------- */
 .pl{max-width:720px;margin:0 auto;padding:8px 0 80px}
@@ -1647,7 +1658,10 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
   .pl-fold{height:46px;padding:0 6px}.pl-note{padding:0 6px}
   .drawer.pl-task{inset:0;max-width:none;max-height:none}.pl-page{padding:8px 18px 40px}.pl-bar{padding:12px 10px 6px 14px;padding-top:calc(12px + env(safe-area-inset-top))}
   .pl-bar .btn{height:38px}
-  .todo{padding:0 0 30px}.mt-say{margin-bottom:26px}.topbar.mt-top,[data-theme="light"] .topbar.mt-top{padding:14px 14px 4px}.topbar.mt-top h2,[data-theme="light"] .topbar.mt-top h2{font-size:22px}
-  .todo h2{margin:34px 0 14px}
-  .mt-row{padding:14px 14px;gap:10px 12px}.mt-acts{grid-column:2/-1;justify-content:flex-start;flex-wrap:wrap}.mt-acts:empty{display:none}.mt-hot{padding-left:58px}.mt-hot span{white-space:normal}
+  .todo{padding:0 0 40px}.topbar.mt-top,[data-theme="light"] .topbar.mt-top{padding:18px max(16px,calc((100% - 720px)/2)) 14px}.topbar.mt-top h2,[data-theme="light"] .topbar.mt-top h2{font-size:26px}
+  .todo h2{margin:44px 4px 6px}.mj-own{margin-left:4px}
+  .mj .mj-head{padding:12px 4px;gap:14px}.mj.on .mj-head{padding:18px 16px 0;font-size:18px}.mj.on .mj-body{padding:8px 16px 18px}
+  .mj-acts .btn{height:46px}.mj-acts .btn.primary{flex:1}
+  .mo .mj-head{padding:8px 4px;gap:12px;flex-wrap:wrap}.mo .mj-body{padding:0 4px 20px}.mo .mj-head b{min-width:0}
+  .mj-line{gap:6px 12px;padding:12px 0;flex-wrap:wrap}.mj-line a{flex-basis:100%;font-size:14.5px}.mj-line a:has(.logo-tile){align-items:flex-start}.mj-line a:has(.logo-tile)~*{margin-left:34px}
 }
