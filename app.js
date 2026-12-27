@@ -22,7 +22,7 @@ const S = {
   perf: null, perfBrand: null, perfRange: { key: '30' }, perfSearch: '', perfTab: 'camps', perfCols: false, perfOpen: new Set(), perfBusy: '', perfSettings: false, perfSort: { camps: { key: 'send_time', dir: -1 } },
   dashGroup: localStorage.getItem('pm.dashGroup2') ?? '',
   comments: [], activity: [],
-  mine: false, mineList: [], myLinks: [], pdraft: '', plinks: false, pq: '', nids: [], noteDrag: null,   // the private Personal section
+  mine: false, mineList: [], myLinks: [], pdraft: '', plinks: false, popenSec: new Set(),   // the private Personal section
   saving: 0, saveError: '',
   channel: null, offline: !navigator.onLine,
 };
@@ -257,15 +257,16 @@ const failed = (r) => { if (r.error) toast('Not saved: ' + errMsg(r.error), { er
 const pget = (id) => S.mineList.find((x) => x.id === id);
 const pput = (row) => { S.mineList = S.mineList.map((x) => (x.id === row.id ? row : x)); };
 const doneFields = (done) => ({ done, done_at: done ? new Date().toISOString() : null, in_progress: false, sort_order: null });
-const statusFields = (key) => ({ ...doneFields(key === 'done'), in_progress: key === 'progress' });
-const pstatus = (t) => (t.done ? 'done' : t.in_progress ? 'progress' : 'todo');
+// the task is on the list the moment you press Enter; saving happens behind it, so you can keep typing the next one
 async function addPersonal(title) {
-  const key = nkey(); const folder = folderOf(key) || null;
-  const r = await sb.from('personal_tasks').insert({ title, folder, ...doneFields(false) }).select().single();
-  if (failed(r)) return false;
-  S.mineList = [...S.mineList, r.data]; S.pq = '';
-  const to = folder ? key : 'plate';   // a new task is on your plate until you give it a later date
-  if (innerWidth > 900 || key !== to) go(nhref(to, innerWidth > 900 ? r.data.id : '')); render(); return true;
+  const row = { id: crypto.randomUUID(), title, folder: 'Mine', ...doneFields(false) };
+  S.mineList = [...S.mineList, { ...row, notes: '', priority: null, due_date: null, archived: false, created_at: new Date().toISOString() }]; render();
+  const r = await sb.from('personal_tasks').insert(row).select().single();
+  if (failed(r)) {
+    S.mineList = S.mineList.filter((x) => x.id !== row.id); render();
+    const box = document.querySelector('.pl-new input'); if (box && !box.value) box.value = title; return;   // nothing you typed is lost
+  }
+  const now = pget(row.id); pput({ ...r.data, ...(now ? { title: now.title, notes: now.notes, due_date: now.due_date, done: now.done, done_at: now.done_at, archived: now.archived } : {}) }); render();
 }
 // change several tasks at once; shows the change straight away and puts it back if saving fails
 async function psave(ids, patch, quiet) {
@@ -279,25 +280,18 @@ async function psave(ids, patch, quiet) {
 async function parchive(ids, archived) {
   if (!(await psave(ids, { archived }))) return;
   if (S.route.page === 'personal' && ids.includes(S.route.task)) closeTask(); else render();
-  toast(`${ids.length} task${ids.length > 1 ? 's' : ''} ${archived ? 'archived' : 'restored'}`, { undo: () => psave(ids, { archived: !archived }) });
+  toast(`${ids.length} task${ids.length > 1 ? 's' : ''} ${archived ? 'removed' : 'put back'}`, { undo: () => psave(ids, { archived: !archived }) });
 }
 async function pdelete(ids) {
-  if (!ids.length || !confirm(`Delete ${ids.length > 1 ? ids.length + ' tasks' : 'this task'} for good? This cannot be undone. Archive keeps it instead.`)) return;
+  if (!ids.length || !confirm(`Delete ${ids.length > 1 ? ids.length + ' tasks' : 'this task'} for good? This cannot be undone.`)) return;
   const r = await sb.from('personal_tasks').delete().in('id', ids);
   if (failed(r)) return;
   S.mineList = S.mineList.filter((x) => !ids.includes(x.id));
   if (S.route.page === 'personal' && ids.includes(S.route.task)) closeTask(); else render();
   toast('Deleted');
 }
-async function pduplicate(id) {
-  const t = pget(id); if (!t) return;
-  const r = await sb.from('personal_tasks').insert({ title: t.title + ' (copy)', priority: t.priority, due_date: t.due_date, notes: t.notes || '', folder: t.folder || null, ...doneFields(false) }).select().single();
-  if (failed(r)) return;
-  S.mineList = [...S.mineList, r.data]; go(nhref('all', r.data.id)); toast('Duplicated. Rename it and set the date.');
-}
-const plink = (id) => `${location.origin}${location.pathname}#/personal/t/${id}`;
 
-const prioRank = (p) => ({ urgent: 0, high: 1, normal: 2, low: 3 })[p] ?? 4;
+
 const dateOnly = (d) => (d ? new Date(d + 'T00:00:00') : null);
 function dueText(t) {
   const d = dateOnly(t.due_date); if (!d) return '';
@@ -307,234 +301,88 @@ function dueText(t) {
 const pLate = (t) => !t.done && !!t.due_date && t.due_date < ymd(new Date());
 const pcheck = (t) => `<button class="pcheck" data-act="ptoggle" data-id="${t.id}" aria-label="${t.done ? 'Mark as not done' : 'Mark done'}" title="${t.done ? 'Mark as not done' : 'Mark done'}">${t.done ? '✓' : ''}</button>`;
 
-// ---- Personal Tasks, laid out like Apple Notes: folders on the left, the list in the middle, the open note on the right.
-// Three lists hold every open task exactly once: On my plate (needs you now), Waiting (someone else or a date), Later (more than a week away).
-const NLISTS = {
-  plate: ['On my plate', 'What needs you now'],
-  waiting: ['Waiting', 'Nothing to do until they answer or the date comes'],
-  later: ['Later', 'Due in more than a week'],
-  all: ['All tasks', 'Everything that is not done'],
-  done: ['Done', ''],
-  archived: ['Archived', 'Put away. Open one to restore it'],
-  toolkit: ['Agency toolkit', ''],
-};
-const NGROUPS = { pinned: 'Pinned', overdue: 'Overdue', today: 'Today', progress: 'In progress', week: 'Next 7 days', none: 'No date', later: 'Later', waiting: 'Waiting', done: 'Done' };
-// a note whose first line starts with "waiting (on …)" is not on your plate, unless it waits on you
-const WAIT_RE = /^\s*waiting\b\s*:?\s*(?:\(([^)\n]*)\)?|((?:on|for|until)\b[^.\n]*))?\.?\s*/i;
-function pwait(t, full) {
-  const m = String(t.notes || '').match(WAIT_RE); if (!m) return '';
-  const all = (m[1] || m[2] || '').trim(); const why = full ? all : all.split(/[,;]/)[0].trim();
-  if (!why && /^\s*waiting[ \t]+[a-z]/i.test(t.notes)) return '';   // "Waiting list numbers…" is just a note
-  const me = (S.me?.name || '').trim().split(/\s+/)[0];
-  if (me && (all.split(/[,;]/)[0].toLowerCase().includes(me.toLowerCase()) || all.toLowerCase().includes('on ' + me.toLowerCase()))) return '';
-  return !why ? 'Waiting' : /^(on the date|date)\b/i.test(why) && !full ? 'Waiting for the date' : /^(on|for|until|only)\b/i.test(why) ? 'Waiting ' + why : 'Waiting: ' + why;
+// ---- Personal Tasks: type, press Enter, tick it off. One short list of your own tasks.
+// Long client notes that the Claude chats add ("waiting (on …)", "ready. …") stay out of it, folded away under the list.
+const fromClaude = (t) => t.folder === 'Claude' || (!t.folder && /^\s*(waiting|ready|blocked)\b/i.test(t.notes || ''));
+const soonEnd = () => ymd(addDays(dayStart(new Date()), 7));
+const byDue = (a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || String(b.created_at).localeCompare(String(a.created_at));
+function plists() {
+  const open = S.mineList.filter((t) => !t.archived && !t.done); const mine = open.filter((t) => !fromClaude(t)); const end = soonEnd();
+  return {
+    now: mine.filter((t) => !t.due_date || t.due_date <= end).sort(byDue),
+    later: mine.filter((t) => t.due_date && t.due_date > end).sort(byDue),
+    claude: open.filter(fromClaude).sort(byDue),
+    done: S.mineList.filter((t) => t.done || t.archived).sort((a, b) => String(b.done_at || b.created_at).localeCompare(String(a.done_at || a.created_at))),
+  };
 }
-function pbucket(t) {
-  if (t.done) return 'done';
-  if (t.in_progress || (t.due_date && t.due_date <= ymd(new Date()))) return 'plate';
-  if (pwait(t)) return 'waiting';
-  return t.due_date && t.due_date > ymd(addDays(dayStart(new Date()), 7)) ? 'later' : 'plate';
+const pcount = () => plists().now.length;
+function prow(t) {
+  const off = t.done || t.archived; const when = t.done && t.done_at ? fmtDay(new Date(t.done_at)) : dueText(t);
+  return `<div class="pl-row ${t.done ? 'done' : ''}" data-act="popen" data-id="${t.id}">${pcheck(t)}<span class="pl-t">${esc(t.title)}</span>
+    ${when ? `<span class="pl-when ${off ? '' : pLate(t) ? 'late' : t.due_date === ymd(new Date()) ? 'today' : ''}">${esc(when)}</span>` : ''}
+    ${t.archived ? `<button class="pl-x word" data-act="prestore" data-id="${t.id}">Put back</button>` : `<button class="pl-x" data-act="parch" data-id="${t.id}" title="Remove" aria-label="Remove">✕</button>`}</div>`;
 }
-function pgroupOf(t) {
-  const b = pbucket(t); if (b !== 'plate') return b;
-  const t0 = ymd(new Date());
-  return !t.due_date ? (t.in_progress ? 'progress' : 'none') : t.due_date < t0 ? 'overdue' : t.due_date === t0 ? 'today' : t.in_progress ? 'progress' : 'week';
+function renderPersonal(top, content, menu) {
+  const kit = S.route.id === 'toolkit';
+  if (S.route.id && !kit) { S.route.id = null; history.replaceState(null, '', '#/personal' + (S.route.task ? '/t/' + S.route.task : '')); }   // links from the older layouts
+  if (!kit) S.plinks = false;
+  paint(top, `<div class="topbar">${menu}<h2>${kit ? 'Agency toolkit' : 'Personal Tasks'}</h2><span class="spacer"></span>${kit ? `<button class="btn" data-act="klinks">${S.plinks ? 'Done' : 'Edit links'}</button><a class="btn" href="#/personal">Back to tasks</a>` : '<a class="btn ghost" href="#/personal/toolkit">Toolkit</a>'}</div>`);
+  if (kit) { paint(content, toolkit()); return; }
+  // the add box is drawn once and never again, so nothing can interrupt typing
+  const had = content.querySelector('.pl-new');
+  paint(content, `<div class="pl"><form class="pl-new" data-pform="new"><span>+</span><input name="title" maxlength="500" placeholder="Add a task, press Enter" autocomplete="off" aria-label="Add a task"></form><div id="plist"></div></div>`);
+  if (!had && !S.route.task && innerWidth > 900) focusAdd();   // open the page and just start typing
+  const L = plists(); const today = ymd(new Date());
+  const fold = (key, label, list, more = '', note = '') => {
+    if (!list.length) return ''; const on = S.popenSec.has(key); const cap = key === 'done' && !S.popenSec.has('all') ? 30 : 9999;
+    return `<section class="pl-sec"><button class="pl-fold" data-act="psec" data-id="${key}" aria-expanded="${on}"><i>${on ? '▾' : '▸'}</i>${label}<em>${list.length}</em>${more}</button>
+      ${on ? `${note}${list.slice(0, cap).map(prow).join('')}${list.length > cap ? '<button class="pl-link" data-act="psec" data-id="all">Show all</button>' : ''}` : ''}</section>`;
+  };
+  const due = L.claude.filter((t) => t.due_date && t.due_date <= today).length;
+  paint(document.getElementById('plist'), `${L.now.length ? L.now.map(prow).join('') : '<p class="pl-none">Nothing to do. Add a task above.</p>'}
+    <div class="pl-more">${fold('later', 'Later', L.later)}${fold('claude', 'Added by Claude', L.claude, due ? `<small>${due} due</small>` : '',
+    '<p class="pl-note">Client notes from your Claude chats. Open one to move it to your list. <button class="pl-link" data-act="pclear">Remove all</button></p>')}${fold('done', 'Done and removed', L.done)}</div>`);
 }
-// the folder you chose; until you choose one, tasks sort themselves: a "Category:" line in the note, then Clients (names a brand), then Agency
-const PAUTO = ['Agency', 'Clients']; let folderMemo = { brands: null, map: new WeakMap() };
-function pfolder(t) {
-  if (t.folder) return t.folder;
-  if (folderMemo.brands !== S.brands) {
-    const names = S.brands.map((b) => b.name.toLowerCase().replace(/^the\s+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter((n) => n.length > 2);
-    folderMemo = { brands: S.brands, map: new WeakMap(), re: names.length ? new RegExp(`(^|[^a-z0-9])(${names.join('|')})([^a-z0-9]|$)`) : null };
-  }
-  if (!folderMemo.map.has(t)) {
-    const c = String(t.notes || '').match(/^\s*Category:\s*(.+)$/mi)?.[1].split('/').pop().trim().slice(0, 40);
-    folderMemo.map.set(t, c || (folderMemo.re?.test(t.title.toLowerCase().replace(/’/g, "'")) ? 'Clients' : 'Agency'));
-  }
-  return folderMemo.map.get(t);
-}
-const emptyFolders = () => { try { return JSON.parse(localStorage.getItem('pm.pfolders') || '[]'); } catch { return []; } };
-const setEmptyFolders = (list) => localStorage.setItem('pm.pfolders', JSON.stringify([...new Set(list)]));
-const pfolders = () => [...new Set([...S.mineList.filter((t) => !t.archived && (!t.done || t.folder)).map(pfolder), ...emptyFolders()])].sort((a, b) => a.localeCompare(b));
-const folderKey = (name) => 'f-' + encodeURIComponent(name);
-const folderOf = (key) => { if (!key?.startsWith('f-')) return ''; try { return decodeURIComponent(key.slice(2)); } catch { return key.slice(2); } };
-const nkey = () => S.route.id || 'plate';
-const nhref = (key, id) => '#/personal/' + key + (id ? '/t/' + id : '');
-const pcount = (key) => S.mineList.filter((t) => !t.archived && !t.done && (key === 'all' || (key.startsWith('f-') ? pfolder(t) === folderOf(key) : pbucket(t) === key))).length;
-
-function pitems(key) {
-  const q = S.pq.trim().toLowerCase();
-  return S.mineList.filter((t) => {
-    if (!!t.archived !== (key === 'archived')) return false;
-    if (q) return (t.title + ' ' + (t.notes || '') + ' ' + pfolder(t)).toLowerCase().includes(q);   // searching looks through every folder
-    if (key === 'archived') return true;
-    if (key === 'done') return t.done;
-    if (t.done) return false;
-    return key === 'all' || (key.startsWith('f-') ? pfolder(t) === folderOf(key) : pbucket(t) === key);
-  });
-}
-function pgroups(key) {
-  const items = pitems(key);
-  const byDate = (a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')) || prioRank(a.priority) - prioRank(b.priority) || String(b.created_at).localeCompare(String(a.created_at));
-  if (key === 'archived') return [['', items.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))]];
-  if (key === 'done' && !S.pq.trim()) {
-    const mon = +wkStart(); items.sort((a, b) => String(b.done_at).localeCompare(String(a.done_at)));
-    return [['This week', items.filter((t) => +new Date(t.done_at) >= mon)], ['Earlier', items.filter((t) => !(+new Date(t.done_at) >= mon))]].filter((g) => g[1].length);
-  }
-  items.sort(byDate);
-  const out = Object.entries(NGROUPS).map(([k, label]) => [label, items.filter((t) => (t.pinned && !t.done ? 'pinned' : pgroupOf(t)) === k), k]).filter((g) => g[1].length);
-  if (out.length === 1 && ['waiting', 'later'].includes(key)) out[0][0] = '';   // the list title already says it
-  return out;
-}
-// the first useful words of the note, like the grey line in Apple Notes
-function psnip(t) {
-  const lines = String(t.notes || '').replace(WAIT_RE, '').replace(/^\s*ready\b\.?\s*/i, '').split('\n').map((l) => l.replace(/https?:\/\/\S+/g, '').replace(/^\s*(Category:.*|Why:\s*|#+\s*|[-*•]\s+|\d+[.)]\s+)/i, '').replace(/\*\*/g, '').trim());
-  return (lines.find((l) => /[a-z0-9]{2}/i.test(l)) || '').slice(0, 140);
-}
-function nrow(t) {
-  const wait = !t.done && pbucket(t) === 'waiting' ? pwait(t) : ''; const snip = wait || psnip(t);
-  const when = t.done && t.done_at ? 'Done ' + fmtDay(new Date(t.done_at)) : dueText(t);
-  const cls = t.done ? '' : pLate(t) ? 'late' : t.due_date === ymd(new Date()) ? 'today' : '';
-  return `<div class="nt-row ${S.route.task === t.id ? 'on' : ''} ${t.done ? 'done' : ''}" data-act="popen" data-id="${t.id}" data-nt="${t.id}" draggable="true">${pcheck(t)}
-    <div class="nt-rt"><b>${flag(t.priority)}${flag(t.priority) ? ' ' : ''}${esc(t.title)}</b>${when || snip ? `<span>${when ? `<i class="${cls}">${esc(when)}</i>` : ''}${esc(snip)}</span>` : ''}</div></div>`;
-}
-function notesRail(key) {
-  const row = (k, label, icon, n, more = '') => `<div class="nt-frow ${key === k ? 'on' : ''}" data-nf="${esc(k)}"><a href="${nhref(esc(k))}" draggable="false">${icon}<span>${esc(label)}</span><em>${n || ''}</em></a>${more}</div>`;
-  const own = (name) => !PAUTO.includes(name) && (emptyFolders().includes(name) || S.mineList.some((t) => t.folder === name));
-  return `${row('plate', NLISTS.plate[0], NIC.plate, pcount('plate'))}${row('waiting', NLISTS.waiting[0], NIC.waiting, pcount('waiting'))}${row('later', NLISTS.later[0], NIC.later, pcount('later'))}${row('all', NLISTS.all[0], NAV_IC.all, pcount('all'))}
-    <div class="nt-flabel">Folders<button data-act="pfnew" title="New folder" aria-label="New folder">+</button></div>
-    ${pfolders().map((f) => row(folderKey(f), f, NIC.folder, pcount(folderKey(f)), own(f) ? `<button class="nt-fmore" data-act="pmenu" data-folder="${esc(f)}" aria-label="Folder options" title="Folder options">⋯</button>` : '')).join('')}
-    <div class="nt-flabel nt-gap"></div>
-    ${row('done', NLISTS.done[0], NIC.done, '')}${row('archived', NLISTS.archived[0], NIC.archived, '')}${row('toolkit', NLISTS.toolkit[0], NAV_IC.tool, '')}`;
-}
-// every list and note has its own address; on a computer the first note opens by itself
-function notesRoute() {
-  const r = S.route; let key = r.id || ''; let task = pget(r.task) ? r.task : null;
-  if (!NLISTS[key] && !key.startsWith('f-')) { const t = task && pget(task); key = t ? (t.archived ? 'archived' : pbucket(t)) : 'plate'; }
-  if (key === 'toolkit') task = null; else S.plinks = false;
-  if (!task && key !== 'toolkit' && innerWidth > 900) task = pgroups(key)[0]?.[1][0]?.id || null;
-  if (key !== r.id || task !== r.task) { r.id = key; r.task = task; lastTask = task; history.replaceState(null, '', nhref(key, task)); }
-  return key;
-}
-function renderNotes(top, content, menu) {
-  const key = notesRoute(); const kit = key === 'toolkit';
-  paint(top, `<div class="topbar">${menu}<h2>Personal Tasks</h2><span class="spacer"></span>${kit ? `<button class="btn" data-act="klinks">${S.plinks ? 'Done' : 'Edit links'}</button>`
-    : `<label class="search nt-search">${ICON.search}<input placeholder="Search" data-pq="1" data-keep="psearch" aria-label="Search Personal Tasks" value="${esc(S.pq)}"></label>`}</div>`);
-  paint(content, kit ? '<div class="nt is-kit"><aside class="nt-rail" id="nrail"></aside><section class="nt-kit" id="nkit"></section></div>'
-    : `<div class="nt"><aside class="nt-rail" id="nrail"></aside>
-      <section class="nt-mid"><header class="nt-head" id="nhead"></header>
-        <form class="nt-new" data-pform="new"><span>+</span><input name="title" maxlength="500" placeholder="New task" autocomplete="off" aria-label="New task"></form>
-        <div class="nt-list" id="nlist"></div></section>
-      <section class="nt-edit" id="nedit"></section></div>`);
-  const box = content.firstElementChild; box.classList.toggle('open', !!S.route.task); box.dataset.key = key;
-  paint(document.getElementById('nrail'), notesRail(key));
-  if (kit) { paint(document.getElementById('nkit'), toolkit()); return; }
-  const groups = pgroups(key); const n = groups.reduce((s, g) => s + g[1].length, 0); S.nids = groups.flatMap((g) => g[1].map((t) => t.id));
-  const [title, sub] = S.pq.trim() ? ['Search results', ''] : NLISTS[key] || [folderOf(key), ''];
-  paint(document.getElementById('nhead'), `<div><h3>${esc(title)}</h3><em>${n}</em>${key === 'done' && n && !S.pq.trim() ? '<button class="btn small ghost" data-act="parchDone">Archive all</button>' : ''}</div>${sub ? `<p>${sub}</p>` : ''}`);
-  const list = document.getElementById('nlist'); if (list.dataset.key !== key) { list.dataset.key = key; list.scrollTop = 0; }
-  paint(list, n ? groups.map(([label, items, k]) => `${label ? `<div class="nt-glabel ${k === 'overdue' ? 'late' : ''}">${label}</div>` : ''}${items.map(nrow).join('')}`).join('')
-    : `<div class="nt-none">${S.pq.trim() ? 'Nothing found.' : key === 'plate' ? 'Your plate is clear.' : 'Nothing here.'}</div>`);
-  if (S.route.task && list.dataset.on !== S.route.task) list.querySelector('.nt-row.on')?.scrollIntoView({ block: 'nearest' });
-  list.dataset.on = S.route.task || '';
-  renderNote(document.getElementById('nedit'));
-}
-// the open note. The title and the text being typed are never redrawn, so typing is never interrupted.
-function renderNote(el) {
-  const t = pget(S.route.task); const id = t?.id || '';
-  if (el.dataset.task !== id) { el.dataset.task = id; el._html = null; el.innerHTML = ''; el.scrollTop = 0; S.editDesc = false; }
-  if (!t) { paint(el, '<div class="nt-none">Pick a task, or type a new one.</div>'); return; }
-  paint(el, `<div class="nt-bar" id="nbar"></div><div class="nt-page"><textarea class="nt-title" rows="1" data-pfield="title" data-keep="ptitle" maxlength="500" aria-label="Task title" spellcheck="false"></textarea><div id="nmeta"></div><div class="nt-body" id="nbody"></div></div>`);
-  const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
-  const wait = t.done ? '' : pwait(t); const mine = pfolder(t);
-  paint(document.getElementById('nbar'), `<button class="btn small ghost nt-back" data-act="pback">‹ Back</button>
-    <button class="btn small ${t.done ? '' : 'primary'}" data-act="ptoggle" data-id="${t.id}">${t.done ? 'Mark as not done' : 'Mark done'}</button><span style="flex:1"></span>
-    ${t.archived ? `<button class="btn small" data-act="prestore" data-id="${t.id}">Restore</button>` : ''}
-    <button class="list-more" data-act="pmenu" data-id="${t.id}" title="More options" aria-label="More options">⋯</button>`);
-  paint(document.getElementById('nmeta'), `<div class="nt-meta">
-      <label class="${pLate(t) ? 'late' : ''}">Due<input type="date" data-pfield="due_date" value="${esc(t.due_date || '')}"></label>
-      <label>Folder<select data-pfield="folder">${[...new Set([...pfolders(), mine])].map((f) => opt(f, f, mine)).join('')}<option value="+">New folder…</option></select></label>
-      ${t.done ? '' : `<label>Status<select data-pfield="status">${opt('todo', 'To do', pstatus(t))}${opt('progress', 'In progress', pstatus(t))}</select></label>`}
-      <label>Priority<select data-pfield="priority">${opt('', 'None', t.priority || '')}${PRIORITIES.map((p) => opt(p[0], p[1], t.priority)).join('')}</select></label></div>
-    ${wait ? `<div class="nt-wait"><span>${esc(pwait(t, true))}</span><button data-act="pwaitoff" data-id="${t.id}">Not waiting any more</button></div>` : ''}`);
-  const body = document.getElementById('nbody');
-  const text = wait ? String(t.notes).replace(WAIT_RE, '') : String(t.notes || '');   // the grey box above already says what it waits for
-  paint(body, S.editDesc ? '<textarea class="nt-text" data-pfield="notes" data-keep="pnotes" placeholder="Write here…" aria-label="Note"></textarea>'
-    : `<div class="doc">${text.trim() ? renderDoc(text) : '<p class="empty-doc">Write here…</p>'}</div>`);
+// a small window for one task: name, date, note
+function renderPersonalTask(el) {
+  const t = pget(S.route.task); const id = t?.id || S.route.task;
+  if (el.dataset.task !== id) { const fresh = !el.dataset.task; el.innerHTML = ''; el._html = null; el.dataset.task = id; el.className = fresh ? 'opening' : ''; S.editDesc = false; if (fresh) setTimeout(() => { el.className = ''; }, 450); }
+  paint(el, `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer pl-task" role="dialog" aria-label="Task"><div class="pl-bar" id="nbar"></div>
+    ${t ? '<div class="pl-page"><textarea class="pl-title" rows="1" data-pfield="title" data-keep="ptitle" maxlength="500" aria-label="Task" spellcheck="false"></textarea><div id="nmeta"></div><div class="pl-body" id="nbody"></div></div>' : '<p class="pl-none">This task no longer exists.</p>'}</div>`);
+  const btn = (act, label, cls = '') => `<button class="btn small ${cls}" data-act="${act}" data-id="${id}">${label}</button>`;
+  paint(document.getElementById('nbar'), `${!t ? '' : t.archived ? btn('prestore', 'Put back', 'primary') + btn('pdel', 'Delete for good', 'ghost') : btn('ptoggle', t.done ? 'Not done' : 'Done', t.done ? '' : 'primary') + btn('parch', 'Remove', 'ghost') + (!t.done && fromClaude(t) ? btn('pmine', 'Move to my list', 'ghost') : '')}
+    <span style="flex:1"></span><button class="btn small ghost" data-act="closeTask" aria-label="Close" title="Close">✕</button>`);
+  if (!t) return;
+  paint(document.getElementById('nmeta'), `<label class="pl-due ${pLate(t) ? 'late' : ''}">Due <input type="date" data-pfield="due_date" value="${esc(t.due_date || '')}"></label>`);
+  const write = S.editDesc || !String(t.notes || '').trim();
+  paint(document.getElementById('nbody'), write ? '<textarea class="pl-text" data-pfield="notes" data-keep="pnotes" placeholder="Add a note" aria-label="Note"></textarea>' : `<div class="doc">${renderDoc(t.notes)}</div>`);
   for (const f of ['title', 'notes']) {
     const x = el.querySelector(`[data-pfield="${f}"]`); if (!x || x === document.activeElement || ptimers.has(id + ':' + f)) continue;
     if (x.value !== (t[f] || '')) x.value = t[f] || '';
     ngrow(x);
   }
 }
-function ngrow(x) { const el = document.getElementById('nedit'); const y = el?.scrollTop; autoGrow(x); if (el) el.scrollTop = y; }
+function ngrow(x) { const el = x.closest('.pl-page'); const y = el?.scrollTop; autoGrow(x); if (el) el.scrollTop = y; }
 function editNote(at) {
   if (!S.editDesc) { S.editDesc = true; render(); }
   const x = document.querySelector('#nbody textarea'); if (!x) return;
   x.focus({ preventScroll: true }); if (at !== undefined) x.setSelectionRange(at, at);
 }
-// click the text to write in it, with the cursor where you clicked; click away and links work again
+// click the note to write in it, with the cursor where you clicked; click away and links work again
 document.addEventListener('click', (e) => {
-  const box = e.target.closest?.('#nbody'); if (!box || S.editDesc || e.target.closest('a') || !getSelection().isCollapsed) return;
+  const box = e.target.closest?.('#nbody'); if (!box || box.querySelector('textarea') || e.target.closest('a') || !getSelection().isCollapsed) return;
   const notes = pget(S.route.task)?.notes || ''; const r = document.caretRangeFromPoint?.(e.clientX, e.clientY); let at = notes.length;
   if (r?.startContainer.nodeType === 3) { const i = notes.indexOf(r.startContainer.data.slice(0, 80)); if (i >= 0) at = i + r.startOffset; }
   editNote(at);
 });
+document.addEventListener('focusin', (e) => { if (e.target.dataset?.pfield === 'notes') S.editDesc = true; });   // a first note must not turn into plain text while it is being typed
 document.addEventListener('focusout', (e) => {
   const f = e.target.dataset?.pfield; if (f !== 'notes' && f !== 'title') return;
   pflush();
   if (f === 'notes') setTimeout(() => { if (S.editDesc && S.route.page === 'personal' && document.activeElement?.dataset?.pfield !== 'notes') { S.editDesc = false; render(); } }, 150);
 });
-// drag a task onto a folder, Done or Archived
-const dropFolder = (e) => { const f = S.noteDrag && e.target.closest?.('.nt-rail [data-nf]'); return f && /^(f-|done$|archived$)/.test(f.dataset.nf) ? f : null; };
-const clearDrop = () => document.querySelectorAll('.nt-frow.over').forEach((x) => x.classList.remove('over'));
-document.addEventListener('dragstart', (e) => { const r = e.target.closest?.('[data-nt]'); if (!r) return; S.noteDrag = r.dataset.nt; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ''); });
-document.addEventListener('dragover', (e) => { if (!S.noteDrag) return; clearDrop(); const f = dropFolder(e); if (f) { e.preventDefault(); f.classList.add('over'); } });
-document.addEventListener('dragend', () => { S.noteDrag = null; clearDrop(); });
-document.addEventListener('drop', async (e) => {
-  const f = dropFolder(e); if (!f) return; e.preventDefault();
-  const id = S.noteDrag; const k = f.dataset.nf; S.noteDrag = null; clearDrop();
-  if (k === 'done') await psave([id], doneFields(true)); else if (k === 'archived') await parchive([id], true); else await moveNote(id, folderOf(k));
-});
-async function moveNote(id, name) {
-  const t = pget(id); if (!t || pfolder(t) === name) return;
-  const old = t.folder || null;
-  if (await psave([id], { folder: name })) toast(`Moved to ${name}`, { undo: () => psave([id], { folder: old }) });
-}
-function folderModal(name, after) {
-  modal(`<h3>${name ? 'Rename folder' : 'New folder'}</h3><label class="field"><span>Name</span><input class="input" name="name" maxlength="40" required value="${esc(name || '')}"></label>`, async (fd) => {
-    const to = String(fd.get('name') || '').trim(); if (!to) return 'Give the folder a name.';
-    if (to !== name && pfolders().some((f) => f.toLowerCase() === to.toLowerCase())) return 'That folder already exists.';
-    setEmptyFolders([...emptyFolders().filter((f) => f !== name), to]);
-    const ids = name ? S.mineList.filter((t) => pfolder(t) === name).map((t) => t.id) : [];
-    if (ids.length && !(await psave(ids, { folder: to }))) return 'Not saved. Try again.';
-    if (after) await after(to); else go(nhref(folderKey(to)));
-    render();
-  });
-}
-function notesMenu(btn) {
-  document.querySelector('.popover')?.remove();
-  const b = (act, id, label, cls = '') => `<button data-act="${act}" data-id="${esc(id)}" class="${cls}">${label}</button>`;
-  const box = document.createElement('div'); box.className = 'popover more-pop';
-  const folder = btn.dataset.folder; const t = pget(btn.dataset.id);
-  if (folder) box.innerHTML = b('pfren', folder, 'Rename folder') + b('pfdel', folder, 'Remove folder<span class="hint">keeps the tasks</span>');
-  else if (t) box.innerHTML = b('ppin', t.id, t.pinned ? 'Unpin' : 'Pin to top') + (t.done ? '' : pwait(t) ? b('pwaitoff', t.id, 'Not waiting any more') : b('pwaiton', t.id, 'Waiting for something…'))
-    + b('pcopy', t.id, 'Copy link') + b('pdup', t.id, 'Duplicate') + (t.archived ? b('prestore', t.id, 'Restore') : b('parch', t.id, 'Archive')) + b('pdel', t.id, 'Delete', 'is-danger');
-  else return;
-  document.body.appendChild(box);
-  const r = btn.getBoundingClientRect();
-  box.style.left = Math.max(8, Math.min(r.right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
-  box.style.top = (r.bottom + 6 + box.offsetHeight > innerHeight ? r.top - box.offsetHeight - 6 : r.bottom + 6) + 'px';
-}
-function waitModal(id) {
-  modal(`<h3>Waiting for something</h3><label class="field"><span>What are you waiting for?</span><input class="input" name="why" maxlength="120" placeholder="on the client, or until 5 Jan" required></label>`, async (fd) => {
-    const why = String(fd.get('why') || '').trim().replace(/[()\n]/g, ' ').replace(/^waiting\s+/i, ''); if (!why) return 'Write what you are waiting for.';
-    const t = pget(id); if (!t) return;
-    const line = `waiting (${/^(on|for|until)\b/i.test(why) ? why : 'on ' + why})`;
-    if (!(await psave([id], { notes: line + (t.notes ? '\n\n' + t.notes : ''), in_progress: false }))) return 'Not saved. Try again.';
-  });
-}
+const focusAdd = () => document.querySelector('.pl-new input')?.focus({ preventScroll: true });
+
 // save a field of the open Personal task; typing is saved after a short pause
 const ptimers = new Map();
 function pfield(el, delay) {
@@ -542,11 +390,9 @@ function pfield(el, delay) {
   const run = () => {
     ptimers.delete(key);
     const t = pget(id); if (!t) return;
-    if (field === 'status') { if (value !== pstatus(t)) psave([id], statusFields(value)); return; }
-    if (field === 'folder') { if (value === '+') { repaint(); folderModal('', (name) => moveNote(id, name)); } else moveNote(id, value); return; }
     const v = field === 'title' ? value.trim() : field === 'notes' ? value : value || null;
     if (field === 'title' && !v) { toast('A task needs a title.', { error: true }); render(); return; }
-    if (v !== (t[field] ?? (field === 'notes' ? '' : null))) psave([id], { [field]: v }, false);
+    if (v !== (t[field] ?? (field === 'notes' ? '' : null))) psave([id], { [field]: v, ...(field === 'notes' && !t.folder && !fromClaude(t) ? { folder: 'Mine' } : {}) }, false);   // your own note never sends a task to the Claude part
   };
   clearTimeout(ptimers.get(key)?.timer);
   if (!delay) { run(); return; }
@@ -603,26 +449,14 @@ async function pact(act, id, el) {
     const t = pget(id); if (!t) return true;
     if (await psave([id], doneFields(!t.done)) && !t.done) toast('Done', { undo: () => psave([id], { done: false, done_at: null, in_progress: t.in_progress, sort_order: t.sort_order }) });
   }
-  else if (act === 'popen') go(nhref(nkey(), id));
-  else if (act === 'pback') { pflush(); go(nhref(nkey())); }
-  else if (act === 'pnew') { const away = ['toolkit', 'done', 'archived'].includes(nkey()); if (away || (S.route.task && innerWidth <= 900)) go(nhref(away ? 'plate' : nkey())); render(); document.querySelector('.nt-new input')?.focus(); }
-  else if (act === 'pmenu') notesMenu(el);
-  else if (act === 'ppin') { const t = pget(id); if (t) await psave([id], { pinned: !t.pinned }); }
-  else if (act === 'pwaiton') waitModal(id);
-  else if (act === 'pwaitoff') { const t = pget(id); if (t) { const old = t.notes; if (await psave([id], { notes: old.replace(WAIT_RE, '') })) toast('Back on your plate', { undo: () => psave([id], { notes: old }) }); } }
-  else if (act === 'pfnew') folderModal('');
-  else if (act === 'pfren') folderModal(id);
-  else if (act === 'pfdel') {
-    const ids = S.mineList.filter((t) => t.folder === id).map((t) => t.id);
-    if (ids.length && !(await psave(ids, { folder: null }))) return true;
-    setEmptyFolders(emptyFolders().filter((f) => f !== id)); go(nhref('all')); render(); toast('Folder removed. Its tasks are kept.');
-  }
-  else if (act === 'pcopy') await copyLink(plink(id));
-  else if (act === 'pdup') await pduplicate(id);
+  else if (act === 'popen') openTask(id);
+  else if (act === 'pnew') { if (S.route.id || S.route.task) go('#/personal'); render(); focusAdd(); }
+  else if (act === 'psec') { S.popenSec.has(id) ? S.popenSec.delete(id) : S.popenSec.add(id); render(); }
+  else if (act === 'pmine') { if (await psave([id], { folder: 'Mine' })) { closeTask(); toast('Moved to your list', { undo: () => psave([id], { folder: 'Claude' }) }); } }
+  else if (act === 'pclear') { const ids = plists().claude.map((t) => t.id); if (ids.length && confirm(`Remove all ${ids.length} tasks added by Claude? They stay under Done and removed, so you can put any back.`)) await parchive(ids, true); }
   else if (act === 'parch') await parchive([id], true);
   else if (act === 'prestore') await parchive([id], false);
   else if (act === 'pdel') await pdelete([id]);
-  else if (act === 'parchDone') { const ids = S.mineList.filter((t) => t.done && !t.archived).map((t) => t.id); if (ids.length && confirm(`Archive all ${ids.length} done tasks? You can restore them from Archived.`)) await parchive(ids, true); }
   else if (act === 'klinks') { S.plinks = !S.plinks; render(); }
   else if (act === 'klink') linkModal(id);
   else return false;
@@ -805,7 +639,7 @@ function preset(from) {
 function onRoute() {
   const before = S.route.page + '/' + S.route.id;
   parseRoute();
-  if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.qadd = null; S.pq = ''; resetFilters(); preset(before.split('/')[0]); }
+  if (before !== S.route.page + '/' + S.route.id) { S.sel.clear(); S.qadd = null; resetFilters(); preset(before.split('/')[0]); }
   document.querySelector('.popover')?.remove();
   closeSide();
   if (S.route.task !== lastTask) { pflush(); S.comments = []; S.activity = []; S.cdraft = ''; S.cfiles = []; S.editComment = null; document.querySelector('.popover')?.remove(); if (S.route.task) loadTaskExtras(S.route.task); }
@@ -1285,14 +1119,6 @@ const NAV_IC = {
   images: svg('<rect x="2" y="2.5" width="12" height="9" rx="1.5"/><path d="M3 10l3-3 2.5 2.5L10 8l3.5 3"/><path d="M8 13v1.5M6 13.8l2 1.4 2-1.4"/>'),
   font: svg('<path d="M2 13l3.6-10h.8L10 13M3.3 9.6h5.4"/><circle cx="12.4" cy="10.6" r="2"/><path d="M14.4 8.6V13"/>'),
   tool: svg('<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>'),
-};
-const NIC = {
-  plate: svg('<rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M2.5 9h3l1 1.600h3l1-1.600h3"/>'),
-  waiting: svg('<path d="M4.500 2.500h7M4.500 13.500h7"/><path d="M5.500 2.500c0 3 5 3.500 5 5.500s-5 2.500-5 5.500M10.500 2.500c0 3-5 3.500-5 5.500s5 2.500 5 5.500"/>'),
-  later: svg('<rect x="2.500" y="3.500" width="11" height="10" rx="1.500"/><path d="M2.500 6.500h11M5.500 2v2.500M10.500 2v2.500"/>'),
-  folder: svg('<path d="M2 12V4.500A1 1 0 013 3.500h3l1.500 1.700H13a1 1 0 011 1V12a1 1 0 01-1 1H3a1 1 0 01-1-1z"/>'),
-  done: svg('<circle cx="8" cy="8" r="5.800"/><path d="M5.500 8.200l1.800 1.800 3.300-3.700"/>'),
-  archived: svg('<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6a1 1 0 001 1h8a1 1 0 001-1V6M6.500 8.700h3"/>'),
 };
 const toolIcon = (t) => /review desk/i.test(t.name) ? NAV_IC.desk : /design check/i.test(t.name) ? NAV_IC.check : /extract|image/i.test(t.name) ? NAV_IC.images : /font/i.test(t.name) ? NAV_IC.font : NAV_IC.tool;
 const closeSide = () => { document.getElementById('side')?.classList.remove('open'); document.body.classList.remove('side-open'); };
@@ -2507,7 +2333,7 @@ function renderSide() {
         ['upload', isAdmin() ? nav('#/upload', 'Emails to upload', toUpload().length || '', r.page === 'upload', NAV_IC.upload) : ''],
         ['sched', isAdmin() ? nav('#/sched', 'Emails to schedule', toSchedule().length || '', r.page === 'sched', NAV_IC.soon) : ''],
         ['all', nav('#/all', 'All tasks', open.length || '', r.page === 'all', NAV_IC.all)],
-        ['personal', S.mine ? nav('#/personal', 'Personal Tasks', pcount('plate') || '', r.page === 'personal', NAV_IC.lock) : '']
+        ['personal', S.mine ? nav('#/personal', 'Personal Tasks', pcount() || '', r.page === 'personal', NAV_IC.lock) : '']
       ])}
     </nav>
     ${GROUPS.map(([k, label], i) => section(k, label, shown.filter((b) => (b.brand_group || 'main') === k).map(brandRow).join(''),
@@ -2597,7 +2423,7 @@ function todoPage() {
   };
   const steps = q.filter((x) => x.key !== 'own' && x.list.length).map((x) => row('#/' + x.key, x.list.length, x.title, x.how, ...next(x))).join('');
   const own = q.find((x) => x.key === 'own').list.map((t) => { const d = dueDate(t); return row('#/mine/t/' + t.id, '1', esc(cleanTitle(t)), esc(stepFor(t)), d ? `${esc(brandOf(t.brand_id)?.name || '')} ${d < t0 ? 'is ' : 'due '}${inDays(d)}` : esc(brandOf(t.brand_id)?.name || ''), d && d < t0 ? 'late' : ''); }).join('');
-  const plate = S.mine ? S.mineList.filter((t) => !t.archived && pbucket(t) === 'plate') : []; const pl = plate.filter(pLate).length; const pt = plate.filter((t) => t.due_date === ymd(new Date())).length;
+  const plate = S.mine ? plists().now : []; const pl = plate.filter(pLate).length; const pt = plate.filter((t) => t.due_date === ymd(new Date())).length;
   const personal = plate.length ? row('#/personal', plate.length, 'Personal Tasks', 'Your own list, away from the brands.', [pl ? `${pl} overdue` : '', pt ? `${pt} due today` : ''].filter(Boolean).join(', ') || 'Nothing due today', pl ? 'late' : pt ? 'today' : '') : '';
   const clear = q.filter((x) => x.name && !x.list.length).map((x) => x.name);
   const des = [...S.tasks.values()].filter((t) => t.status === 'design_needed' && !t.archived && !brandOf(t.brand_id)?.archived && !t.assignees.includes(S.me.id)); const dl = des.filter(isLate).length;
@@ -2650,7 +2476,7 @@ function renderMain() {
   }
   if (r.page === 'personal') {
     if (!S.mine) { go('#/mine'); return; }
-    renderNotes(top, content, menu);
+    renderPersonal(top, content, menu);
     return;
   }
   if (r.page === 'team') { paint(top, `<div class="topbar">${menu}<h2>Team</h2><span class="spacer"></span>${isAdmin() ? '<button class="btn primary" data-act="newPerson">Add person</button>' : ''}</div>`); paint(content, teamPage()); return; }
@@ -2838,7 +2664,7 @@ function renderDrawer() {
   const el = document.getElementById('drawer');
   const id = S.route.task;
   if (!id) { paint(el, ''); el.dataset.task = ''; return; }
-  if (S.route.page === 'personal') { paint(el, ''); el.dataset.task = ''; return; }   // a note opens inside the page
+  if (S.route.page === 'personal') { renderPersonalTask(el); return; }
   const t = getTask(id);
   if (!t) {
     paint(el, `<div class="drawer-bg" data-act="closeTask"></div><div class="drawer"><div class="drawer-head"><span class="crumb"></span><button class="btn small ghost" data-act="closeTask">Close</button></div>
@@ -3528,7 +3354,6 @@ document.addEventListener('input', (e) => {
   if (el.dataset.f === 'q') { S.f.q = el.value; scheduleRender(); return; }
   if (el.id === 'cbody') { S.cdraft = el.value; return; }
   if (el.closest?.('form[data-pform]')) { S.pdraft = el.value; return; }
-  if (el.dataset.pq) { S.pq = el.value; scheduleRender(); return; }
   if (el.dataset.pfield) { if (/^(title|notes)$/.test(el.dataset.pfield)) ngrow(el); if (el.dataset.pfield === 'title' || el.dataset.pfield === 'notes') pfield(el, 800); return; }
   if (el.closest?.('.main-edit')) { S.linkDraft = el.value; return; }
   if (el.id === 'cedit') { S.editDraft = el.value; return; }
@@ -3595,36 +3420,30 @@ document.addEventListener('focusout', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && S.loaded) { e.preventDefault(); finder(); return; }
-  if (S.loaded && !e.metaKey && !e.ctrlKey && !e.altKey && (!S.route.task || S.route.page === 'personal') && !document.getElementById('modal')?.innerHTML && !e.target.closest?.('input, textarea, select, [contenteditable]')) {
+  if (S.loaded && !e.metaKey && !e.ctrlKey && !e.altKey && !S.route.task && !document.getElementById('modal')?.innerHTML && !e.target.closest?.('input, textarea, select, [contenteditable]')) {
     if (e.key === 'n') { e.preventDefault(); S.route.page === 'personal' ? pact('pnew') : newTaskModal(); return; }
-    if (e.key === '/') { e.preventDefault(); const x = document.querySelector('[data-keep="search"], [data-keep="cpfind"], [data-keep="psearch"]'); if (x) x.focus(); else finder(); return; }
-    if (S.route.page === 'personal' && /^Arrow(Up|Down)$/.test(e.key) && S.nids.length) {
-      e.preventDefault(); const i = S.nids.indexOf(S.route.task); const n = S.nids[i < 0 ? 0 : Math.min(S.nids.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-      go(nhref(nkey(), n)); render(); document.querySelector('.nt-row.on')?.scrollIntoView({ block: 'nearest' }); return;
-    }
+    if (e.key === '/') { e.preventDefault(); const x = document.querySelector('[data-keep="search"], [data-keep="cpfind"]'); if (x) x.focus(); else finder(); return; }
   }
   if (e.key === 'Enter' && e.target.classList?.contains('title-top')) { e.preventDefault(); e.target.blur(); return; }
   if (e.key === 'Escape') {
     if (e.target.closest?.('form[data-pform]')) { S.pdraft = ''; e.target.value = ''; e.target.blur(); return; }
     if (e.target.closest?.('.main-edit')) { S.editLink = null; S.linkDraft = undefined; render(); return; }
-    if (e.target.matches?.('#cbody, .drawer textarea, .drawer input, .nt textarea, .nt input, .nt-search input')) { e.target.blur(); return; }
+    if (e.target.matches?.('#cbody, .drawer textarea, .drawer input, .pl-new input')) { e.target.blur(); return; }
     if (document.querySelector('.popover')) document.querySelector('.popover').remove();
     else if (S.qadd) { S.qadd = null; render(); }
     else if (document.getElementById('modal')?.innerHTML) closeModal();
-    else if (S.route.task) { if (S.route.page !== 'personal' || innerWidth <= 900) closeTask(); }
+    else if (S.route.task) closeTask();
     else if (S.sel.size) { S.sel.clear(); render(); }
   }
   if (e.key === 'Enter' && e.target.dataset?.field === 'title') { e.preventDefault(); e.target.blur(); }
-  if (e.key === 'Enter' && e.target.dataset?.pfield === 'title') { e.preventDefault(); editNote(0); }   // like Apple Notes: from the title into the note
+  if (e.key === 'Enter' && e.target.dataset?.pfield === 'title') { e.preventDefault(); editNote(0); }
 });
 
 document.addEventListener('submit', async (e) => {
   if (e.target.dataset.pform) {
     e.preventDefault();
-    const input = e.target.elements.title; const title = input.value.trim(); if (!title || S.padding) return;
-    S.padding = true; S.pdraft = ''; input.value = '';
-    if (!await addPersonal(title)) { S.pdraft = title; input.value = title; }
-    S.padding = false; document.querySelector('form[data-pform] input')?.focus(); return;
+    const input = e.target.elements.title; const title = input.value.trim(); if (!title) return;
+    input.value = ''; S.pdraft = ''; addPersonal(title); input.focus(); return;
   }
   if (e.target.dataset.linkform) { e.preventDefault(); await saveLink(e.target.dataset.linkform, e.target.elements.url.value); return; }
   if (e.target.dataset.qform) { e.preventDefault(); await quickAdd(e.target); return; }
@@ -3711,7 +3530,7 @@ const RUNNING = {
   css: new URL(document.querySelector('link[rel=stylesheet][href*="style.css"]')?.href || location.href).searchParams.get('v') || '',
 };
 let updateReady = false; let checkedAt = 0;
-const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || ptimers.size || S.cfiles.length || S.editComment || (S.route.task && S.route.page !== 'personal') || S.qadd
+const busy = () => !!(S.dirty.size || S.saving || S.cdraft || S.pdraft || ptimers.size || S.cfiles.length || S.editComment || S.route.task || S.qadd
   || document.getElementById('modal')?.innerHTML || document.activeElement?.matches?.('input, textarea, select'));
 async function checkForUpdate() {
   if (updateReady || !RUNNING.app || Date.now() - checkedAt < 60000) return;
