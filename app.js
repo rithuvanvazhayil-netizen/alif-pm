@@ -2473,30 +2473,26 @@ function mtActs(t, key) {
 }
 function mtRow(t, key, verb) {
   const b = brandOf(t.brand_id); const s = daysTo(sendDate(t)); const due = daysTo(dueDate(t)); const you = key !== 'waitclient';
-  const bits = [`<b>${esc(b?.name || '')}</b>`];
+  const bits = [];
   if (['copy', 'assign', 'own'].includes(key) && due !== null) bits.push(`<span class="${due < 0 ? 'late' : due === 0 ? 'warn' : ''}">${due < 0 ? `${-due} day${due === -1 ? '' : 's'} late` : due === 0 ? 'Due today' : 'Due ' + esc(fmtDay(dueDate(t)))}</span>`);
   if (s !== null) bits.push(`<span class="${s < 0 ? 'late' : s <= 2 && you ? 'warn' : ''}">${s < 0 ? 'Send date was ' : 'Sends '}${s === 0 ? 'today' : s === 1 ? 'tomorrow' : esc(fmtDay(sendDate(t)))}</span>`);
   else bits.push('No send date');
   if (t.client_asked_at && ['chase', 'waitclient'].includes(key)) bits.push(`Sent to the client ${agoText(t.client_asked_at)}`);
   else if (you) { const at = S.mtSince?.m.get(t.id) || t.created_at; const n = at ? daysAgo(at) : 0; if (n >= 1) bits.push(`<span class="${n >= 4 ? 'warn' : ''}">With you ${n} day${n === 1 ? '' : 's'}</span>`); }
-  return `<div class="mt-row" data-mt-open="${t.id}"><div class="mt-logo">${brandLogo(b, 32)}</div>
-    <div class="mt-main"><b class="mt-t">${verb ? `<em>${MT[key][0]}</em>` : ''}${esc(cleanTitle(t))}</b><span class="mt-sub">${bits.join('')}</span></div>
+  return `<div class="mt-row ${verb ? 'now' : ''}" data-mt-open="${t.id}"><div class="mt-logo">${brandLogo(b, 32)}</div>
+    <div class="mt-main"><span class="mt-b">${esc(b?.name || '')}${verb ? `<em>${MT[key][0]}</em>` : ''}</span><b class="mt-t">${esc(cleanTitle(t))}</b><span class="mt-sub">${bits.join('')}</span></div>
     <div class="mt-acts">${mtActs(t, key)}</div></div>`;
 }
 function todoPage() {
   const q = myQueue(); const all = agencyOpen(); const at = all.map((t) => [t, court(t)]); const n = q.reduce((x, y) => x + y.list.length, 0); const open = (S.mtOpen ||= new Set());
   const bySoon = (a, b) => mtWhen(a) - mtWhen(b);
-  // the road every email travels, and how many are at each stop
-  const stop = (label, list, href, note, cls = '') => `<a class="mt-stop ${list.length ? '' : 'zero'}" href="${href}"><b>${list.length}</b><span>${label}</span>${note ? `<i class="${cls}">${note}</i>` : ''}</a>`;
-  const st = (f) => all.filter(f); const des = st((t) => t.status === 'design_needed'); const dl = des.filter(isLate).length;
-  const ltv = at.filter(([, c]) => c.who === 'ltv').map(([t]) => t); const cl = st((t) => t.status === CLIENT); const ask = cl.filter((t) => !t.client_asked_at).length;
-  const road = `<nav class="mt-road" aria-label="Where every email is">${stop('Copy', cpAll(), '#/copy')}${stop('Design', des, '#/all/s-design_needed', dl ? `${dl} late` : '', 'late')}${stop('Your check', st((t) => !withPartner(t) && (isReviewable(t) || t.status === REVIEW)), '#/review')}${stop('LTV Lab', ltv, '#/all/s-design_completed~ltv')}${stop('Client', cl, '#/client', ask ? `${ask} to send` : '')}${stop('Upload', st((t) => t.status === UPLOAD), '#/upload')}${stop('Schedule', st((t) => t.status === READY), '#/sched')}</nav>`;
+  const ltv = at.filter(([, c]) => c.who === 'ltv').map(([t]) => t);
   const rows = (key, list, verb) => { const max = 8; const o = open.has(key); return list.slice(0, o ? 999 : max).map((x) => (verb ? mtRow(x[0], x[1], true) : mtRow(x, key))).join('') + (list.length > max ? `<button class="mt-more" data-mt="more" data-k="${key}">${o ? 'Show fewer' : `Show ${list.length - max} more`}</button>` : ''); };
-  const box = (title, count, how, html, cls = '') => `<section class="mt-sec ${cls}"><h3>${title}<em>${count}</em></h3>${how ? `<p>${how}</p>` : ''}<div class="mt-box">${html}</div></section>`;
+  const box = (title, count, how, html, id = '') => `<section class="mt-sec"${id ? ` id="${id}"` : ''}><h3>${title}<em>${count}</em></h3>${how ? `<p>${how}</p>` : ''}<div class="mt-box">${html}</div></section>`;
   const first = q.flatMap((x) => x.list.filter((t) => mtUrgent(t, x.key)).map((t) => [t, x.key])).sort((a, b) => bySoon(a[0], b[0]));
   const isFirst = new Set(first.map(([t]) => t.id));
   const groups = q.map((x) => [x.key, x.list.filter((t) => !isFirst.has(t.id))]).filter(([, l]) => l.length);
-  const you = (first.length ? box('Do these first', first.length, 'They send within 2 days, or are already late.', rows('first', first, true), 'hot') : '') + groups.map(([k, l]) => box(MT[k][0], l.length, MT[k][1], rows(k, l))).join('');
+  const you = (first.length ? box('Do these first', first.length, 'They send within 2 days, or are already late.', rows('first', first, true)) : '') + groups.map(([k, l]) => box(MT[k][0], l.length, MT[k][1], rows(k, l))).join('');
   // what other people have
   const byD = {}; for (const [t, c] of at) if (c.who === 'designer') (byD[c.id] ||= []).push(t);
   const flag = (t) => { const d = daysTo(dueDate(t)); const s = daysTo(sendDate(t)); return isLate(t) || d === 0 || (s !== null && s <= 2); };
@@ -2506,14 +2502,19 @@ function todoPage() {
       return `<div class="mt-who"><a class="mt-row" href="#/work/${id}"><div class="mt-logo"><span class="av">${esc(initials(pname(id) || '?'))}</span></div><div class="mt-main"><b class="mt-t">${esc(pname(id) || 'Someone')}</b><span class="mt-sub"><b>${list.length} design${list.length > 1 ? 's' : ''}</b>${say}</span></div>
         <div class="mt-acts">${hot.length ? `<button class="btn small" data-mt="nudge" data-id="${id}">Copy reminder</button>` : ''}</div></a>${hot.map((t) => { const d = daysTo(dueDate(t)); return `<a class="mt-hot" href="#/mine/t/${t.id}"><span>${esc(brandOf(t.brand_id)?.name || '')}: ${esc(cleanTitle(t))}</span><i class="${isLate(t) ? 'late' : 'warn'}">${d !== null && d < 0 ? `${-d} day${d === -1 ? '' : 's'} late` : d === 0 ? 'due today' : 'sends soon'}</i></a>`; }).join('')}</div>`; }).join('');
   const wc = at.filter(([, c]) => c.who === 'client').map(([t]) => t).sort(bySoon); const later = at.filter(([, c]) => c.who === 'later').map(([t]) => t); const lf = later.map(dueDate).sort((a, b) => a - b)[0];
-  const others = (people ? box('With your designers', Object.values(byD).flat().length, '', people) : '') + (wc.length ? box('With the client', wc.length, `If they don't answer in ${CHASE_DAYS} days, it comes back to you.`, rows('waitclient', wc)) : '')
-    + (ltv.length ? box('With LTV Lab', ltv.length, '', `<a class="mt-row" href="#/all/s-design_completed~ltv"><div class="mt-main"><span class="mt-sub">You approved the designs. LTV Lab takes it from here.</span></div><span class="todo-go">›</span></a>`) : '');
+  const nD = Object.values(byD).flat().length; const nL = Object.values(byD).flat().filter(isLate).length;
+  const others = (people ? box('With your designers', nD, '', people, 'mt-des') : '') + (wc.length ? box('With the client', wc.length, `If they don't answer in ${CHASE_DAYS} days, it comes back to you.`, rows('waitclient', wc), 'mt-cl') : '')
+    + (ltv.length ? box('With LTV Lab', ltv.length, '', `<a class="mt-row" href="#/all/s-design_completed~ltv"><div class="mt-main"><span class="mt-sub">You approved the designs. LTV Lab takes it from here.</span></div><span class="todo-go">›</span></a>`, 'mt-ltv') : '');
   // proof that things are moving
   const w = S.wkAct; const did = w ? [[w.m, 'designed'], [w.m4, 'checked by you'], [w.m3, 'approved by clients'], [w.m5, 'uploaded'], [w.m2, 'scheduled']].filter(([m]) => m.size).map(([m, l]) => `${m.size} ${l}`) : [];
   const due = S.mine ? plists().now.filter((t) => pLate(t) || t.due_date === ymd(new Date())).length : 0;
   const foot = [did.length ? `Moved forward this week: ${did.join(', ')}.` : '', later.length ? `<a href="#/copy">${later.length} more email${later.length > 1 ? 's need' : ' needs'} copy later. The first is due ${esc(fmtDay(lf))}.</a>` : '', due ? `<a href="#/personal">${due} of your Personal Tasks ${due > 1 ? 'are' : 'is'} due today.</a>` : ''].filter(Boolean);
-  return `<div class="todo"><h1>${n ? `${n} email${n > 1 ? 's are' : ' is'} waiting on you` : 'Nothing is waiting on you'}</h1>${road}
-    ${you ? `<h2>Waiting on you</h2>${you}` : ''}${others ? `<h2>Waiting on others</h2>${others}` : ''}
+  // one plain sentence: what is yours, and who has the rest
+  const jump = (to, html) => `<button class="mt-jump" data-mt="jump" data-to="${to}">${html}</button>`;
+  const rest = [nD ? jump('mt-des', `${nD} with designers`) + (nL ? ` <span class="late">(${nL} late)</span>` : '') : '', wc.length ? jump('mt-cl', `${wc.length} with ${wc.length > 1 ? 'clients' : 'the client'}`) : '', ltv.length ? jump('mt-ltv', `${ltv.length} with LTV Lab`) : ''].filter(Boolean);
+  const say = `<p class="mt-say"><b>${n ? `${n} email${n > 1 ? 's' : ''} waiting on you.` : 'Nothing is waiting on you.'}</b>${rest.length ? ` ${rest.length > 1 ? rest.slice(0, -1).join(', ') + ' and ' + rest.at(-1) : rest[0]}.` : ''}</p>`;
+  return `<div class="todo">${say}
+    ${you}${others ? `<h2>Waiting on others</h2>${others}` : ''}
     ${foot.length ? `<div class="mt-foot">${foot.map((x) => `<p>${x}</p>`).join('')}</div>` : ''}</div>`;
 }
 document.addEventListener('click', async (e) => {
@@ -2522,6 +2523,7 @@ document.addEventListener('click', async (e) => {
   if (!el) { const row = e.target.closest('[data-mt-open]'); if (row && !e.target.closest('a,button')) openTask(row.dataset.mtOpen); return; }
   e.preventDefault(); const id = el.dataset.id; const t = getTask(id); const a = el.dataset.mt;
   if (a === 'more') { const k = el.dataset.k; if (S.mtOpen.has(k)) S.mtOpen.delete(k); else S.mtOpen.add(k); render(); }
+  else if (a === 'jump') document.getElementById(el.dataset.to)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   else if (a === 'open') openTask(id);
   else if (a === 'ask') await clientSent(id, clMsg(t));
   else if (a === 'remind') await clientSent(id, clRemind(t));
@@ -2631,7 +2633,7 @@ function renderMain() {
     paint(content, dashboardPage()); return;
   }
   if (r.page === 'mine' && isAdmin()) {
-    paint(top, `<div class="topbar">${menu}<h2>My tasks</h2><span class="spacer"></span><button class="btn primary" data-act="newTask" title="New task (N)">New task</button></div>`);
+    paint(top, `<div class="topbar mt-top">${menu}<h2>My tasks</h2><span class="spacer"></span><button class="btn" data-act="newTask" title="New task (N)">New task</button></div>`);
     paint(content, todoPage()); wkLoad(); mtLoad(); return;
   }
   let title = 'Due soon'; let sub = '';
