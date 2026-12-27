@@ -1572,21 +1572,40 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
 /* ---------- My tasks: what needs you ---------- */
 .todo{max-width:860px;margin:0 auto;padding:14px 0 60px}
 .todo h1{font-size:28px;font-weight:700;letter-spacing:-.025em;margin:0 0 22px;color:var(--text)}
-.todo h2{font-size:14px;font-weight:600;color:var(--muted);margin:36px 0 10px}
-.todo-box{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
-.todo-row{display:grid;grid-template-columns:44px minmax(0,1fr) auto 12px;gap:14px;align-items:center;padding:18px 20px;color:var(--text);text-decoration:none}
-.todo-row+.todo-row{border-top:1px solid var(--line)}
-.todo-row:hover{background:var(--hover)}
-.todo-n{font-size:24px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;text-align:center}
-.todo-main{display:grid;gap:2px;min-width:0}
-.todo-main b{font-size:16px;font-weight:600;overflow-wrap:anywhere}
-.todo-main span{font-size:14px;color:var(--muted)}
-.todo-when{font-size:14px;color:var(--muted);text-align:right}
-.todo-when.late{color:var(--danger);font-weight:600}
-.todo-when.today{color:#b45309;font-weight:600}[data-theme="dark"] .todo-when.today{color:#f5b942}
 .todo-go{color:var(--faint);font-size:18px;line-height:1}
-.todo-box.quiet .todo-n{font-size:18px;color:var(--muted)}.todo-box.quiet .todo-main b{font-size:15px;font-weight:500}
-.todo-clear{color:var(--muted);font-size:14px;margin:14px 4px 0}
+.todo h1+.mt-road{margin-top:0}
+.mt-road{display:grid;grid-template-columns:repeat(7,1fr);border:1px solid var(--line);border-radius:16px;background:var(--panel);overflow:hidden}
+.mt-stop{display:grid;justify-items:center;align-content:start;gap:1px;padding:15px 4px 13px;color:var(--text);text-decoration:none;min-height:86px}
+.mt-stop:hover{background:var(--hover)}
+.mt-stop b{font-size:21px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.mt-stop span{font-size:13px;color:var(--muted)}
+.mt-stop i{font-style:normal;font-size:12px;color:var(--muted)}
+.mt-stop.zero b{color:var(--faint);font-weight:500}.mt-stop.zero span{color:var(--faint)}
+.todo .late{color:var(--danger)}.todo .warn{color:#b45309}[data-theme="dark"] .todo .warn{color:#f5b942}.todo .ok{color:#15803d}[data-theme="dark"] .todo .ok{color:#4ade80}
+.todo h2{font-size:20px;font-weight:700;letter-spacing:-.015em;color:var(--text);margin:44px 0 18px}
+.mt-sec+.mt-sec{margin-top:26px}
+.mt-sec h3{font-size:15px;font-weight:600;color:var(--text);margin:0 0 2px 2px;display:flex;gap:8px;align-items:baseline}
+.mt-sec h3 em{font-style:normal;font-weight:500;color:var(--muted)}
+.mt-sec p{font-size:14px;color:var(--muted);margin:0 0 0 2px}
+.mt-box{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-top:10px}
+.mt-sec.hot .mt-box{border-color:color-mix(in srgb,var(--danger) 45%,var(--line))}
+.mt-row{display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:14px;align-items:center;padding:14px 16px;cursor:pointer;color:var(--text);text-decoration:none}
+.mt-row:not(:has(.mt-logo)){grid-template-columns:minmax(0,1fr) auto}
+.mt-row:hover{background:var(--hover)}
+.mt-row+.mt-row,.mt-who+.mt-who{border-top:1px solid var(--line)}
+.mt-logo{display:grid;place-items:center}
+.mt-main{display:grid;gap:3px;min-width:0}
+.mt-t{font-size:15px;font-weight:500;line-height:1.4;overflow-wrap:anywhere}
+.mt-t em{display:block;font-style:normal;font-weight:600;font-size:13px;color:var(--muted)}
+.mt-sub{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:13px;color:var(--muted)}
+.mt-sub b{font-weight:500;color:var(--text)}
+.mt-acts{display:flex;gap:6px;align-items:center;justify-content:flex-end}
+.mt-hot{display:flex;gap:14px;justify-content:space-between;padding:7px 16px 7px 62px;font-size:14px;color:var(--text);text-decoration:none}
+.mt-hot span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mt-hot i{font-style:normal;font-size:13px;white-space:nowrap}
+.mt-hot:hover{background:var(--hover)}.mt-hot:last-child{margin-bottom:8px}
+.mt-more{width:100%;border:0;border-top:1px solid var(--line);background:none;color:var(--muted);font:inherit;font-size:14px;padding:12px;cursor:pointer}.mt-more:hover{background:var(--hover);color:var(--text)}
+.mt-foot{margin-top:36px;display:grid;gap:6px}.mt-foot p{margin:0;font-size:14px;color:var(--muted)}.mt-foot a{color:var(--muted);text-decoration:underline;text-underline-offset:3px}.mt-foot a:hover{color:var(--text)}
 
 /* ---------- Personal Tasks: one box, one list ---------- */
 .pl{max-width:720px;margin:0 auto;padding:8px 0 80px}
@@ -1634,6 +1653,6 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
   .drawer.pl-task{inset:0;max-width:none;max-height:none}.pl-page{padding:8px 18px 40px}.pl-bar{padding:12px 10px 6px 14px;padding-top:calc(12px + env(safe-area-inset-top))}
   .pl-bar .btn{height:38px}
   .todo{padding:6px 0 30px}.todo h1{font-size:23px;margin-bottom:16px}
-  .todo-row{grid-template-columns:34px minmax(0,1fr) 10px;gap:4px 10px;padding:15px 14px}
-  .todo-n{font-size:21px;grid-row:1/3;align-self:start}.todo-main{grid-column:2}.todo-when{grid-column:2;text-align:left}.todo-when:empty{display:none}.todo-go{grid-column:3;grid-row:1/3}
+  .todo h2{margin:34px 0 14px}.mt-road{grid-template-columns:repeat(4,1fr)}.mt-stop{padding:12px 2px 10px;min-height:74px}
+  .mt-row{padding:14px 14px;gap:10px 12px}.mt-acts{grid-column:2/-1;justify-content:flex-start;flex-wrap:wrap}.mt-acts:empty{display:none}.mt-hot{padding-left:58px}.mt-hot span{white-space:normal}
 }

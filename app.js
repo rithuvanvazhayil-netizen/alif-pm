@@ -148,7 +148,7 @@ function stepFor(t) {
   if (isDone(t)) return '';
   if (withPartner(t)) return 'Waiting for LTV Lab to approve';
   if (isReviewable(t)) return admin ? 'You: check the design' : 'Waiting for review';
-  if (t.status === CLIENT) return admin ? 'You: get the client\'s approval' : 'Waiting for the client';
+  if (t.status === CLIENT) return admin && !t.client_asked_at ? 'You: send it to the client' : 'Waiting for the client';
   if (t.status === UPLOAD) return admin ? `You: upload it to ${platformOf(brandOf(t.brand_id))}` : 'Approved. Nothing left for you';
   if (t.status === READY) return admin ? 'You: schedule it' : 'Approved. Nothing left for you';
   if (!t.assignees.length) return admin ? 'Nobody is on it: pick a designer' : 'Nobody is on it yet';
@@ -1482,10 +1482,10 @@ function clRow(t, done) {
   const chip = done ? ['ok', 'Approved'] : [u.cls === 'late' ? (u.label === 'Overdue' ? 'late' : 'today') : u.cls === 'soon' ? 'soon' : '', u.label];
   return `<div class="cprow ${done ? 'isdone' : ''}" data-cp-open="${t.id}">
     <div class="cp-logo">${brandLogo(b, 40)}</div>
-    <div class="cp-main"><b class="cp-name">${esc(cleanTitle(t))}</b><span class="cp-sub"><span class="cp-brand">${esc(b?.name || '')}</span>${cpTag(cpKind(t))}</span></div>
+    <div class="cp-main"><b class="cp-name">${esc(cleanTitle(t))}</b><span class="cp-sub"><span class="cp-brand">${esc(b?.name || '')}</span>${cpTag(cpKind(t))}${done ? '' : `<span class="cp-tag grey">${t.client_asked_at ? 'Sent ' + agoText(t.client_asked_at) : 'Not sent yet'}</span>`}</span></div>
     <div class="cp-dates"><div><i>Sends</i><b>${esc(schedSend(t) || 'No date')}</b></div></div>
     <span class="cp-chip ${chip[0]}">${esc(chip[1])}</span>
-    <div class="cp-acts">${done ? '' : `${msg ? `<button class="btn small primary" data-cp="msg" data-id="${t.id}" title="Copy the message to send the client">Copy message</button>` : ''}${clientLink(t)}<button class="btn small ghost" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button>`}</div>
+    <div class="cp-acts">${done ? '' : `${msg ? `<button class="btn small primary" data-cp="msg" data-id="${t.id}" title="Copy the message to send the client">${t.client_asked_at ? 'Copy reminder' : 'Copy message'}</button>` : ''}${clientLink(t)}<button class="btn small ghost" data-act="setStatus" data-id="${t.id}" data-status="upload_to_klaviyo" title="Moves it to Upload to Klaviyo">Client approved</button>`}</div>
   </div>`;
 }
 function scRow(t, done) {
@@ -1569,7 +1569,7 @@ document.addEventListener('click', async (e) => {
   }
   const a = el.dataset.cp;
   if (a === 'pick') { c.pick = !c.pick; c.bq = ''; render(); }
-  else if (a === 'msg') { const t = getTask(el.dataset.id); const m = t && clMsg(t); if (m) await copyText(m, 'Message copied. Paste it to the client.'); }
+  else if (a === 'msg') { const t = getTask(el.dataset.id); const m = t && (t.client_asked_at ? clRemind(t) : clMsg(t)); if (m) await clientSent(t.id, m); }
   else if (a === 'link') { const u = location.origin + location.pathname + '#/work'; await copyText(u, 'Link copied. It opens the designer\'s own dashboard after sign-in.'); }
   else if (a === 'type') { c.type = el.dataset.v; render(); }
   else if (a === 'jump') { const k = el.dataset.k; c.open.add(k); render(); document.getElementById('cpg-' + k)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
@@ -2398,43 +2398,137 @@ function hero(page) {
       ${tile('none-who', 'Unassigned', open.filter((t) => !t.assignees.length).length, 'Nobody on it')}
     </div>`);
 }
-// ---- My tasks for the admin: every step that waits for you, what to do there, and how soon
-const bySend = (t) => sendDate(t) && dayStart(sendDate(t));
-function myQueue() {
-  const q = [
-    { key: 'review', name: 'Emails to review', title: 'Check designs', how: 'Approve each one, or ask for changes.', list: toReview(), day: bySend, verb: 'sends' },
-    { key: 'copy', name: 'Copy needed', title: 'Write copy', how: 'Write it, then hand it to the designer.', list: cpAll(), day: dueDate, verb: 'due' },
-    { key: 'client', name: 'Client review', title: 'Get client approval', how: 'Copy the message, send it to the client, then press Client approved.', list: withClient(), day: bySend, verb: 'sends' },
-    { key: 'upload', name: 'Emails to upload', title: 'Upload emails', how: 'Upload each one as a draft, then press Mark uploaded.', list: toUpload(), day: bySend, verb: 'sends' },
-    { key: 'sched', name: 'Emails to schedule', title: 'Schedule emails', how: 'Schedule it in Klaviyo, then press Mark scheduled.', list: toSchedule(), day: bySend, verb: 'sends' },
-  ];
-  const seen = new Set(q.flatMap((x) => x.list.map((t) => t.id)));
-  q.push({ key: 'own', list: [...S.tasks.values()].filter((t) => t.status !== COPY && !isDone(t) && !t.archived && !brandOf(t.brand_id)?.archived && !withPartner(t) && t.assignees.includes(S.me.id) && !seen.has(t.id)), day: dueDate, verb: 'due' });
-  return q;
+// ---- My tasks for the admin: who has every open email right now. Each one is in exactly one place: with you, a designer, the client or LTV Lab.
+const CHASE_DAYS = 2;   // a client who has not answered for this long comes back to you
+const agencyOpen = () => [...S.tasks.values()].filter((t) => !isDone(t) && !t.archived && !brandOf(t.brand_id)?.archived);
+const daysTo = (d) => (d ? Math.round((dayStart(d) - dayStart(new Date())) / 864e5) : null);
+const daysAgo = (ts) => -daysTo(new Date(ts));
+const agoText = (ts) => { const n = daysAgo(ts); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`; };
+function court(t) {
+  const send = daysTo(sendDate(t)); const by = t.assignees.filter((x) => x !== S.me.id);
+  if (withPartner(t)) return { who: 'ltv' };
+  if (t.status === COPY) { if (!cpMain(t)) return { who: 'ltv' }; const d = daysTo(dueDate(t)); return d !== null && d > 7 ? { who: 'later' } : { who: 'you', key: 'copy' }; }
+  if (isReviewable(t)) return { who: 'you', key: 'review' };
+  if (t.status === CLIENT) {
+    if (!t.client_asked_at) return { who: 'you', key: 'client' };
+    const ago = daysAgo(t.client_asked_at);
+    return ago >= CHASE_DAYS || (ago >= 1 && send !== null && send <= 1) ? { who: 'you', key: 'chase' } : { who: 'client' };
+  }
+  if (t.status === UPLOAD) return { who: 'you', key: 'upload' };
+  if (t.status === READY) return { who: 'you', key: 'sched' };
+  if (by.length) return { who: 'designer', id: by[0] };
+  return { who: 'you', key: t.assignees.length ? 'own' : 'assign' };
 }
-const inDays = (d) => { const n = Math.round((d - dayStart(new Date())) / 864e5); return n < -1 ? `${-n} days late` : n === -1 ? '1 day late' : n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`; };
+const MT = {
+  review: ['Check the design', 'Approve it, or ask for changes.'],
+  client: ['Send to the client', 'Copy the message and paste it to them. It then moves to "With the client".'],
+  chase: ['Remind the client', 'You sent these, and no answer is recorded yet.'],
+  upload: ['Upload it', 'Upload it as a draft, then press Mark uploaded.'],
+  sched: ['Schedule it', 'Schedule it in Klaviyo, then press Mark scheduled.'],
+  copy: ['Write the copy', 'Due in the next 7 days, or already late.'],
+  assign: ['Pick a designer', 'Nobody is on these yet.'],
+  own: ['Your own designs', 'These are assigned to you.'],
+};
+const mtUrgent = (t, key) => { const s = daysTo(sendDate(t)); const d = daysTo(dueDate(t)); return (s !== null && s <= 2) || (['copy', 'assign', 'own'].includes(key) && d !== null && d <= 0); };
+const mtWhen = (t) => (sendDate(t)?.getTime() ?? 9e15);
+function myQueue() {   // everything that waits for you now: the My tasks badge and the dashboard count use this too
+  const g = {}; for (const t of agencyOpen()) { const c = court(t); if (c.who === 'you') (g[c.key] ||= []).push(t); }
+  return Object.keys(MT).filter((k) => g[k]).map((key) => ({ key, list: g[key].sort((a, b) => mtWhen(a) - mtWhen(b)) }));
+}
+// since when each email has been waiting at its step
+async function mtLoad() {
+  const ids = myQueue().flatMap((q) => q.list.map((t) => t.id)).sort(); const k = ids.join();
+  if (mtLoad.busy || (S.mtSince?.k === k && Date.now() - S.mtSince.at < 60000)) return;
+  mtLoad.busy = true; const m = new Map();
+  try {
+    for (let i = 0; i < ids.length; i += 60) {
+      const rows = await fetchAll(() => sb.from('activity').select('id,task_id,created_at').eq('kind', 'status').in('task_id', ids.slice(i, i + 60)).order('id'));
+      for (const r of rows) if (!m.has(r.task_id) || m.get(r.task_id) < r.created_at) m.set(r.task_id, r.created_at);
+    }
+    S.mtSince = { k, at: Date.now(), m };
+  } catch { S.mtSince = { k, at: Date.now(), m: S.mtSince?.m || m }; }
+  finally { mtLoad.busy = false; }
+  scheduleRender();
+}
+const clRemind = (t) => { const b = brandOf(t.brand_id); const d = typeOf(t.type).needs_design; const link = d ? t.figma_url : t.copy_doc_url; const s = sendDate(t);
+  return `Hi ${b?.client_review_greeting || (b?.name || '') + ' team'}, a quick reminder about this email:\n\n${t.title}${link ? `\n${d ? 'Design (Figma)' : 'Copy'}: ${link}` : ''}\n\n${s ? `It is planned to go out on ${s.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}. ` : ''}Could you add your changes, or reply "approved" if it is good?`; };
+const desRemind = (uid, list) => `Hi ${(pname(uid) || '').split(' ')[0]}, ${list.length > 1 ? 'these designs need' : 'this design needs'} to be finished:\n\n${list.map((t) => { const n = daysTo(dueDate(t)); const s = sendDate(t);
+  return `${t.title}\n${[n === null ? '' : n < 0 ? `Was due ${fmtDay(dueDate(t))}` : n === 0 ? 'Due today' : `Due ${fmtDay(dueDate(t))}`, s ? `sends ${fmtDay(s)}` : ''].filter(Boolean).join(', ')}\n${taskLink(t.id)}`; }).join('\n\n')}\n\nWhen can you finish ${list.length > 1 ? 'them' : 'it'}? Tell me if anything is blocking you.`;
+async function clientSent(id, text) {   // copies the message when there is one, and records that the client has the email now
+  const t = getTask(id); if (!t) return; const was = t.client_asked_at || null;
+  if (text) { try { await navigator.clipboard.writeText(text); } catch { prompt('Copy this:', text); } }
+  if (await updateTask(id, { client_asked_at: new Date().toISOString() })) toast(text ? 'Message copied. Paste it to the client.' : 'Moved to "With the client".', { undo: () => updateTask(id, { client_asked_at: was }) });
+}
+function mtActs(t, key) {
+  const next = nextStatus(t); const fig = clientLink(t); const step = (label, cls = 'primary') => (next ? `<button class="btn small ${cls}" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}" title="Moves it to ${esc(statusOf(next).label)}">${label}</button>` : '');
+  const b = (act, label, cls = 'ghost') => `<button class="btn small ${cls}" data-mt="${act}" data-id="${t.id}">${label}</button>`;
+  if (key === 'client') return (clMsg(t) ? b('ask', 'Copy message', 'primary') : '') + b('sent', 'Already sent');
+  if (key === 'chase') return b('remind', 'Copy reminder', 'primary') + step('Client approved', 'ghost');
+  if (key === 'waitclient') return step('Client approved', '');
+  if (key === 'review') return step('Approve') + fig + `<button class="btn small ghost" data-act="needsChanges" data-id="${t.id}" title="Sends it back to the designer">Needs changes</button>`;
+  if (key === 'upload') return step('Mark uploaded') + fig;
+  if (key === 'sched') { const kl = safeUrl(t.klaviyo_url); return (kl ? `<a class="btn small primary" href="${esc(kl)}" target="_blank" rel="noopener">Klaviyo ↗</a>` : '') + `<button class="btn small ${kl ? 'ghost' : 'primary'}" data-act="markScheduled" data-id="${t.id}">Mark scheduled</button>`; }
+  if (key === 'copy') return b('cmd', 'Copy command', 'primary');
+  return b('open', key === 'assign' ? 'Pick a designer' : 'Open', 'primary');
+}
+function mtRow(t, key, verb) {
+  const b = brandOf(t.brand_id); const s = daysTo(sendDate(t)); const due = daysTo(dueDate(t)); const you = key !== 'waitclient';
+  const bits = [`<b>${esc(b?.name || '')}</b>`];
+  if (['copy', 'assign', 'own'].includes(key) && due !== null) bits.push(`<span class="${due < 0 ? 'late' : due === 0 ? 'warn' : ''}">${due < 0 ? `${-due} day${due === -1 ? '' : 's'} late` : due === 0 ? 'Due today' : 'Due ' + esc(fmtDay(dueDate(t)))}</span>`);
+  if (s !== null) bits.push(`<span class="${s < 0 ? 'late' : s <= 2 && you ? 'warn' : ''}">${s < 0 ? 'Send date was ' : 'Sends '}${s === 0 ? 'today' : s === 1 ? 'tomorrow' : esc(fmtDay(sendDate(t)))}</span>`);
+  else bits.push('No send date');
+  if (t.client_asked_at && ['chase', 'waitclient'].includes(key)) bits.push(`Sent to the client ${agoText(t.client_asked_at)}`);
+  else if (you) { const at = S.mtSince?.m.get(t.id) || t.created_at; const n = at ? daysAgo(at) : 0; if (n >= 1) bits.push(`<span class="${n >= 4 ? 'warn' : ''}">With you ${n} day${n === 1 ? '' : 's'}</span>`); }
+  return `<div class="mt-row" data-mt-open="${t.id}"><div class="mt-logo">${brandLogo(b, 32)}</div>
+    <div class="mt-main"><b class="mt-t">${verb ? `<em>${MT[key][0]}</em>` : ''}${esc(cleanTitle(t))}</b><span class="mt-sub">${bits.join('')}</span></div>
+    <div class="mt-acts">${mtActs(t, key)}</div></div>`;
+}
 function todoPage() {
-  const q = myQueue(); const emails = q.reduce((n, x) => n + x.list.length, 0); const t0 = dayStart(new Date());
-  const row = (href, n, title, how, when, cls = '') => `<a class="todo-row" href="${href}"><b class="todo-n">${n}</b><span class="todo-main"><b>${title}</b><span>${how}</span></span><span class="todo-when ${cls}">${when}</span><span class="todo-go">›</span></a>`;
-  const next = (x) => {
-    const t = x.list.filter((y) => x.day(y)).sort((a, b) => x.day(a) - x.day(b))[0]; if (!t) return ['No send date', ''];
-    const d = x.day(t); const rel = inDays(d);
-    return [`${esc(brandOf(t.brand_id)?.name || '')} ${d < t0 ? 'is ' : x.verb + ' '}${rel}`, d < t0 ? 'late' : +d === +t0 ? 'today' : ''];
-  };
-  const steps = q.filter((x) => x.key !== 'own' && x.list.length).map((x) => row('#/' + x.key, x.list.length, x.title, x.how, ...next(x))).join('');
-  const own = q.find((x) => x.key === 'own').list.map((t) => { const d = dueDate(t); return row('#/mine/t/' + t.id, '1', esc(cleanTitle(t)), esc(stepFor(t)), d ? `${esc(brandOf(t.brand_id)?.name || '')} ${d < t0 ? 'is ' : 'due '}${inDays(d)}` : esc(brandOf(t.brand_id)?.name || ''), d && d < t0 ? 'late' : ''); }).join('');
-  const plate = S.mine ? plists().now : []; const pl = plate.filter(pLate).length; const pt = plate.filter((t) => t.due_date === ymd(new Date())).length;
-  const personal = plate.length ? row('#/personal', plate.length, 'Personal Tasks', 'Your own list, away from the brands.', [pl ? `${pl} overdue` : '', pt ? `${pt} due today` : ''].filter(Boolean).join(', ') || 'Nothing due today', pl ? 'late' : pt ? 'today' : '') : '';
-  const clear = q.filter((x) => x.name && !x.list.length).map((x) => x.name);
-  const des = [...S.tasks.values()].filter((t) => t.status === 'design_needed' && !t.archived && !brandOf(t.brand_id)?.archived && !t.assignees.includes(S.me.id)); const dl = des.filter(isLate).length;
-  const ltv = [...S.tasks.values()].filter((t) => withPartner(t) && !t.archived && !brandOf(t.brand_id)?.archived).length;
-  const wait = (des.length ? row('#/all/s-design_needed', des.length, 'With your designers', 'They are designing these now.', dl ? `${dl} late` : 'On time', dl ? 'late' : '') : '')
-    + (ltv ? row('#/all/s-design_completed~ltv', ltv, 'With LTV Lab', 'You approved the design. LTV Lab approves it next.', '') : '');
-  return `<div class="todo"><h1>${emails ? `${emails} email${emails > 1 ? 's need' : ' needs'} you` : 'No emails need you right now'}</h1>
-    ${steps || own || personal ? `<div class="todo-box">${steps}${own}${personal}</div>` : ''}
-    ${clear.length ? `<p class="todo-clear">Nothing waiting in ${clear.length > 1 ? clear.slice(0, -1).join(', ') + ' or ' + clear[clear.length - 1] : clear[0]}.</p>` : ''}
-    ${wait ? `<h2>Waiting on others</h2><div class="todo-box quiet">${wait}</div>` : ''}</div>`;
+  const q = myQueue(); const all = agencyOpen(); const at = all.map((t) => [t, court(t)]); const n = q.reduce((x, y) => x + y.list.length, 0); const open = (S.mtOpen ||= new Set());
+  const bySoon = (a, b) => mtWhen(a) - mtWhen(b);
+  // the road every email travels, and how many are at each stop
+  const stop = (label, list, href, note, cls = '') => `<a class="mt-stop ${list.length ? '' : 'zero'}" href="${href}"><b>${list.length}</b><span>${label}</span>${note ? `<i class="${cls}">${note}</i>` : ''}</a>`;
+  const st = (f) => all.filter(f); const des = st((t) => t.status === 'design_needed'); const dl = des.filter(isLate).length;
+  const ltv = at.filter(([, c]) => c.who === 'ltv').map(([t]) => t); const cl = st((t) => t.status === CLIENT); const ask = cl.filter((t) => !t.client_asked_at).length;
+  const road = `<nav class="mt-road" aria-label="Where every email is">${stop('Copy', cpAll(), '#/copy')}${stop('Design', des, '#/all/s-design_needed', dl ? `${dl} late` : '', 'late')}${stop('Your check', st((t) => !withPartner(t) && (isReviewable(t) || t.status === REVIEW)), '#/review')}${stop('LTV Lab', ltv, '#/all/s-design_completed~ltv')}${stop('Client', cl, '#/client', ask ? `${ask} to send` : '')}${stop('Upload', st((t) => t.status === UPLOAD), '#/upload')}${stop('Schedule', st((t) => t.status === READY), '#/sched')}</nav>`;
+  const rows = (key, list, verb) => { const max = 8; const o = open.has(key); return list.slice(0, o ? 999 : max).map((x) => (verb ? mtRow(x[0], x[1], true) : mtRow(x, key))).join('') + (list.length > max ? `<button class="mt-more" data-mt="more" data-k="${key}">${o ? 'Show fewer' : `Show ${list.length - max} more`}</button>` : ''); };
+  const box = (title, count, how, html, cls = '') => `<section class="mt-sec ${cls}"><h3>${title}<em>${count}</em></h3>${how ? `<p>${how}</p>` : ''}<div class="mt-box">${html}</div></section>`;
+  const first = q.flatMap((x) => x.list.filter((t) => mtUrgent(t, x.key)).map((t) => [t, x.key])).sort((a, b) => bySoon(a[0], b[0]));
+  const isFirst = new Set(first.map(([t]) => t.id));
+  const groups = q.map((x) => [x.key, x.list.filter((t) => !isFirst.has(t.id))]).filter(([, l]) => l.length);
+  const you = (first.length ? box('Do these first', first.length, 'They send within 2 days, or are already late.', rows('first', first, true), 'hot') : '') + groups.map(([k, l]) => box(MT[k][0], l.length, MT[k][1], rows(k, l))).join('');
+  // what other people have
+  const byD = {}; for (const [t, c] of at) if (c.who === 'designer') (byD[c.id] ||= []).push(t);
+  const flag = (t) => { const d = daysTo(dueDate(t)); const s = daysTo(sendDate(t)); return isLate(t) || d === 0 || (s !== null && s <= 2); };
+  const people = Object.entries(byD).map(([id, list]) => ({ id, list, hot: list.filter(flag).sort((a, b) => (dueDate(a)?.getTime() ?? 9e15) - (dueDate(b)?.getTime() ?? 9e15)), late: list.filter(isLate).length })).sort((a, b) => b.late - a.late || b.list.length - a.list.length)
+    .map(({ id, list, hot, late }) => { const today = hot.filter((t) => !isLate(t) && daysTo(dueDate(t)) === 0).length; const nx = list.map(dueDate).filter((d) => d && daysTo(d) > 0).sort((a, b) => a - b)[0];
+      const say = [late ? `<span class="late">${late} late</span>` : '', today ? `<span class="warn">${today} due today</span>` : '', !late && !today ? '<span class="ok">On time</span>' : '', nx ? `Next due ${esc(fmtDay(nx))}` : ''].filter(Boolean).join('');
+      return `<div class="mt-who"><a class="mt-row" href="#/work/${id}"><div class="mt-logo"><span class="av">${esc(initials(pname(id) || '?'))}</span></div><div class="mt-main"><b class="mt-t">${esc(pname(id) || 'Someone')}</b><span class="mt-sub"><b>${list.length} design${list.length > 1 ? 's' : ''}</b>${say}</span></div>
+        <div class="mt-acts">${hot.length ? `<button class="btn small" data-mt="nudge" data-id="${id}">Copy reminder</button>` : ''}</div></a>${hot.map((t) => { const d = daysTo(dueDate(t)); return `<a class="mt-hot" href="#/mine/t/${t.id}"><span>${esc(brandOf(t.brand_id)?.name || '')}: ${esc(cleanTitle(t))}</span><i class="${isLate(t) ? 'late' : 'warn'}">${d !== null && d < 0 ? `${-d} day${d === -1 ? '' : 's'} late` : d === 0 ? 'due today' : 'sends soon'}</i></a>`; }).join('')}</div>`; }).join('');
+  const wc = at.filter(([, c]) => c.who === 'client').map(([t]) => t).sort(bySoon); const later = at.filter(([, c]) => c.who === 'later').map(([t]) => t); const lf = later.map(dueDate).sort((a, b) => a - b)[0];
+  const others = (people ? box('With your designers', Object.values(byD).flat().length, '', people) : '') + (wc.length ? box('With the client', wc.length, `If they don't answer in ${CHASE_DAYS} days, it comes back to you.`, rows('waitclient', wc)) : '')
+    + (ltv.length ? box('With LTV Lab', ltv.length, '', `<a class="mt-row" href="#/all/s-design_completed~ltv"><div class="mt-main"><span class="mt-sub">You approved the designs. LTV Lab takes it from here.</span></div><span class="todo-go">›</span></a>`) : '');
+  // proof that things are moving
+  const w = S.wkAct; const did = w ? [[w.m, 'designed'], [w.m4, 'checked by you'], [w.m3, 'approved by clients'], [w.m5, 'uploaded'], [w.m2, 'scheduled']].filter(([m]) => m.size).map(([m, l]) => `${m.size} ${l}`) : [];
+  const due = S.mine ? plists().now.filter((t) => pLate(t) || t.due_date === ymd(new Date())).length : 0;
+  const foot = [did.length ? `Moved forward this week: ${did.join(', ')}.` : '', later.length ? `<a href="#/copy">${later.length} more email${later.length > 1 ? 's need' : ' needs'} copy later. The first is due ${esc(fmtDay(lf))}.</a>` : '', due ? `<a href="#/personal">${due} of your Personal Tasks ${due > 1 ? 'are' : 'is'} due today.</a>` : ''].filter(Boolean);
+  return `<div class="todo"><h1>${n ? `${n} email${n > 1 ? 's are' : ' is'} waiting on you` : 'Nothing is waiting on you'}</h1>${road}
+    ${you ? `<h2>Waiting on you</h2>${you}` : ''}${others ? `<h2>Waiting on others</h2>${others}` : ''}
+    ${foot.length ? `<div class="mt-foot">${foot.map((x) => `<p>${x}</p>`).join('')}</div>` : ''}</div>`;
 }
+document.addEventListener('click', async (e) => {
+  if (S.route.page !== 'mine' || !isAdmin()) return;
+  const el = e.target.closest('[data-mt]');
+  if (!el) { const row = e.target.closest('[data-mt-open]'); if (row && !e.target.closest('a,button')) openTask(row.dataset.mtOpen); return; }
+  e.preventDefault(); const id = el.dataset.id; const t = getTask(id); const a = el.dataset.mt;
+  if (a === 'more') { const k = el.dataset.k; if (S.mtOpen.has(k)) S.mtOpen.delete(k); else S.mtOpen.add(k); render(); }
+  else if (a === 'open') openTask(id);
+  else if (a === 'ask') await clientSent(id, clMsg(t));
+  else if (a === 'remind') await clientSent(id, clRemind(t));
+  else if (a === 'sent') await clientSent(id);
+  else if (a === 'cmd') { const c = `/write-email-copy ${brandOf(t.brand_id)?.name || ''} ${cpYmd(sendDate(t))}`; await copyText(c, 'Copied: ' + c); }
+  else if (a === 'nudge') { const list = agencyOpen().filter((x) => { const c = court(x); return c.who === 'designer' && c.id === id && (isLate(x) || daysTo(dueDate(x)) === 0 || (daysTo(sendDate(x)) ?? 99) <= 2); }); await copyText(desRemind(id, list), 'Reminder copied. Paste it to ' + ((pname(id) || '').split(' ')[0] || 'them') + '.'); }
+});
 // ---- My tasks sections: Emails to schedule, Waiting for your review, Emails for client review
 const QTZ = 'Asia/Qatar';
 const toSchedule = () => [...S.tasks.values()].filter((t) => t.status === READY && !t.archived && !brandOf(t.brand_id)?.archived)
@@ -2538,7 +2632,7 @@ function renderMain() {
   }
   if (r.page === 'mine' && isAdmin()) {
     paint(top, `<div class="topbar">${menu}<h2>My tasks</h2><span class="spacer"></span><button class="btn primary" data-act="newTask" title="New task (N)">New task</button></div>`);
-    paint(content, todoPage()); return;
+    paint(content, todoPage()); wkLoad(); mtLoad(); return;
   }
   let title = 'Due soon'; let sub = '';
   if (r.page === 'all') title = S.f.when === 'week' ? 'Sending in the next 7 days' : !['open', 'all', 'archived'].includes(S.f.status) && !doneKeys().has(S.f.status) ? statusOf(S.f.status).label : 'All tasks';
