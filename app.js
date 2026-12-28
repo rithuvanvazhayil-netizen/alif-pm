@@ -1634,7 +1634,6 @@ function dashboardPage() {
       ${tile('Open tasks', open.length, 'not complete yet', '#/all')}
       ${tile('Overdue', late.length, 'past the due or send date', '#/today/overdue', true)}
       ${tile('Sending in 7 days', thisWeek.length, 'from today', '#/all/week')}
-      ${tile('Waiting on you', myQueue().flatMap((q) => q.list).filter(inGroup).length, 'emails, grouped in My tasks', '#/mine')}
     </div>
     <div class="panels">
       <section class="panel"><h3>Where work is</h3><p class="panel-sub">Open tasks by status</p>${bars(statusRows, sMax)}</section>
@@ -2296,7 +2295,7 @@ function renderTabbar() {
   const link = (hash, label, icon, on) => `<a href="${hash}" class="${on ? 'on' : ''}" ${on ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></a>`;
   const btn = (act, label, icon, cls = '') => `<button data-act="${act}" class="${cls}" aria-label="${label}">${icon}<span>${label}</span></button>`;
   paint(document.getElementById('tabbar'), (isAdmin() ? link('#/today', 'Due soon', NAV_IC.soon, p === 'today') : link('#/work', 'Dashboard', NAV_IC.dashboard, p === 'work'))
-    + link('#/mine', 'My tasks', NAV_IC.mine, p === 'mine')
+    + (!isAdmin() || myOwn().length || p === 'mine' ? link('#/mine', 'My tasks', NAV_IC.mine, p === 'mine') : link('#/client', 'Clients', NAV_IC.soon, p === 'client'))
     + btn(p === 'personal' ? 'pnew' : 'newTask', 'New', svg('<path d="M8 3v10M3 8h10"/>'), 'tab-new')
     + btn('finder', 'Search', svg('<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>'))
     + btn('menu', 'Menu', svg('<path d="M2.5 4.500h11M2.5 8h11M2.5 11.500h11"/>')));
@@ -2325,7 +2324,7 @@ function renderSide() {
     <nav id="topnav">
       ${navOrder([
         ['today', isAdmin() ? nav('#/today', 'Due soon', count(needsNow), r.page === 'today', NAV_IC.soon) : ''],
-        ['mine', nav('#/mine', 'My tasks', (isAdmin() ? myJobs().length : wkCount(uid)) || '', r.page === 'mine', NAV_IC.mine)],
+        ['mine', !isAdmin() || myOwn().length || r.page === 'mine' ? nav('#/mine', 'My tasks', (isAdmin() ? myOwn().length : wkCount(uid)) || '', r.page === 'mine', NAV_IC.mine) : ''],
         ['work', !isAdmin() ? nav('#/work', 'My dashboard', '', r.page === 'work', NAV_IC.dashboard) : ''],
         ['review', isAdmin() ? nav('#/review', 'Emails to review', toReview().length || '', r.page === 'review', NAV_IC.desk) : ''],
         ['copy', isAdmin() ? nav('#/copy', 'Copy needed', cpCount() || '', r.page === 'copy', NAV_IC.all) : ''],
@@ -2419,149 +2418,23 @@ function court(t) {
   if (by.length) return { who: 'designer', id: by[0] };
   return { who: 'you', key: t.assignees.length ? 'own' : 'assign' };
 }
-const MT = ['review', 'client', 'chase', 'upload', 'sched', 'copy', 'assign', 'own'];   // your steps, in the order they come
+// My tasks holds only what has no page of its own: review, client, upload, schedule, copy and each designer's work already do
 const mtWhen = (t) => (sendDate(t)?.getTime() ?? 9e15);
-function myQueue() {   // everything that waits for you now: the My tasks badge and the dashboard count use this too
-  const g = {}; for (const t of agencyOpen()) { const c = court(t); if (c.who === 'you') (g[c.key] ||= []).push(t); }
-  return MT.filter((k) => g[k]).map((key) => ({ key, list: g[key].sort((a, b) => mtWhen(a) - mtWhen(b)) }));
-}
-// since when each email has been waiting at its step
-async function mtLoad() {
-  const ids = myQueue().flatMap((q) => q.list.map((t) => t.id)).sort(); const k = ids.join();
-  if (mtLoad.busy || (S.mtSince?.k === k && Date.now() - S.mtSince.at < 60000)) return;
-  mtLoad.busy = true; const m = new Map();
-  try {
-    for (let i = 0; i < ids.length; i += 60) {
-      const rows = await fetchAll(() => sb.from('activity').select('id,task_id,created_at').eq('kind', 'status').in('task_id', ids.slice(i, i + 60)).order('id'));
-      for (const r of rows) if (!m.has(r.task_id) || m.get(r.task_id) < r.created_at) m.set(r.task_id, r.created_at);
-    }
-    S.mtSince = { k, at: Date.now(), m };
-  } catch { S.mtSince = { k, at: Date.now(), m: S.mtSince?.m || m }; }
-  finally { mtLoad.busy = false; }
-  scheduleRender();
-}
+const myOwn = () => agencyOpen().filter((t) => ['assign', 'own'].includes(court(t).key)).sort((a, b) => mtWhen(a) - mtWhen(b));
 const clRemind = (t) => { const b = brandOf(t.brand_id); const d = typeOf(t.type).needs_design; const link = d ? t.figma_url : t.copy_doc_url; const s = sendDate(t);
   return `Hi ${b?.client_review_greeting || (b?.name || '') + ' team'}, a quick reminder about this email:\n\n${t.title}${link ? `\n${d ? 'Design (Figma)' : 'Copy'}: ${link}` : ''}\n\n${s ? `It is planned to go out on ${s.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}. ` : ''}Could you add your changes, or reply "approved" if it is good?`; };
-const desRemind = (uid, list) => `Hi ${(pname(uid) || '').split(' ')[0]}, ${list.length > 1 ? 'these designs need' : 'this design needs'} to be finished:\n\n${list.map((t) => { const n = daysTo(dueDate(t)); const s = sendDate(t);
-  return `${t.title}\n${[n === null ? '' : n < 0 ? `Was due ${fmtDay(dueDate(t))}` : n === 0 ? 'Due today' : `Due ${fmtDay(dueDate(t))}`, s ? `sends ${fmtDay(s)}` : ''].filter(Boolean).join(', ')}\n${taskLink(t.id)}`; }).join('\n\n')}\n\nWhen can you finish ${list.length > 1 ? 'them' : 'it'}? Tell me if anything is blocking you.`;
 async function clientSent(id, text) {   // copies the message when there is one, and records that the client has the email now
   const ids = [].concat(id).filter(getTask); if (!ids.length) return; const was = new Map(ids.map((x) => [x, getTask(x).client_asked_at || null]));
   if (text) { try { await navigator.clipboard.writeText(text); } catch { prompt('Copy this:', text); } }
   const at = new Date().toISOString(); const ok = await Promise.all(ids.map((x) => updateTask(x, { client_asked_at: at })));
   if (ok.every(Boolean)) toast(text ? 'Message copied. Paste it to the client.' : 'Marked as sent. The client has it now.', { undo: () => was.forEach((v, x) => updateTask(x, { client_asked_at: v })) });
 }
-// one message for every email the same client has to look at
-const clLinkOf = (t) => { const d = typeOf(t.type).needs_design; return [d ? 'Design (Figma)' : 'Copy', d ? t.figma_url : t.copy_doc_url]; };
-function clBatch(list, remind) {
-  if (list.length === 1) return remind ? clRemind(list[0]) : clMsg(list[0]);
-  const b = brandOf(list[0].brand_id); const links = list.map(clLinkOf); const same = links.every(([l, u]) => u && u === links[0][1] && l === links[0][0]);
-  const when = (t) => { const s = sendDate(t); return remind && s ? `\nPlanned for ${s.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}` : ''; };
-  const body = list.map((t, i) => `${i + 1}. ${t.title}${!same && links[i][1] ? `\n${links[i][0]}: ${links[i][1]}` : ''}${when(t)}`).join(same && !remind ? '\n' : '\n\n') + (same ? `\n\n${links[0][0]}: ${links[0][1]}` : '');
-  const where = links.every(([l]) => l === 'Copy') ? ' in the doc' : links.every(([l]) => l !== 'Copy') ? ' in Figma' : '';
-  return `Hi ${b?.client_review_greeting || (b?.name || '') + ' team'}, ${remind ? 'a quick reminder about these' : 'these are ready for your review'}:\n\n${body}\n\n${remind ? 'Could you add your changes, or reply "approved" if they are good?' : `Please add any changes as comments${where}, or reply "approved" here when they are good. Once approved, we will move them forward to be scheduled.`}`;
-}
-// ---- My tasks is a short list of jobs, not of emails: three emails for one client are one message, so they are one job
-const nudges = () => { try { return JSON.parse(localStorage.getItem('pm.nudged')) || {}; } catch { return {}; } };   // who you reminded today, on this device
-const nudged = (uid) => { const [day, how] = String(nudges()[uid] || '').split(' '); return day === ymd(new Date()) ? how || 'sent' : ''; };   // 'sent', 'skip' or ''
-const mtHot = (t) => { const d = daysTo(dueDate(t)); const s = daysTo(sendDate(t)); return isLate(t) || d === 0 || (s !== null && s <= 2); };
-const mtByDue = (a, b) => (dueDate(a)?.getTime() ?? 9e15) - (dueDate(b)?.getTime() ?? 9e15);
-function withDesigners() { const by = {}; for (const t of agencyOpen()) { const c = court(t); if (c.who === 'designer') (by[c.id] ||= []).push(t); } for (const l of Object.values(by)) l.sort(mtByDue); return by; }
-function myJobs() {
-  const jobs = []; const left = (l) => Math.min(...l.map((t) => daysTo(sendDate(t)) ?? 6));   // no send date: after anything that sends this week
-  for (const { key, list } of myQueue()) {
-    if (key !== 'client' && key !== 'chase') { for (const t of list) jobs.push({ id: `${key}:${t.id}`, key, list: [t], at: Math.min(left([t]), ['copy', 'assign', 'own'].includes(key) ? daysTo(dueDate(t)) ?? 9 : 9) }); continue; }
-    const by = {}; for (const t of list) (by[t.brand_id + (key === 'client' && !clMsg(t) ? ':nolink' : '')] ||= []).push(t);
-    for (const [k, l] of Object.entries(by)) jobs.push({ id: `${key}:${k}`, key, list: l, at: left(l), nolink: k.endsWith(':nolink') });
-  }
-  for (const [uid, all] of Object.entries(withDesigners())) { const late = all.filter(isLate); if (late.length && !nudged(uid)) jobs.push({ id: 'nudge:' + uid, key: 'nudge', uid, list: late, at: Math.min(1, left(late)) }); }
-  return jobs.sort((a, b) => a.at - b.at);
-}
-const first1 = (uid) => (pname(uid) || 'your designer').split(' ')[0];
-function jobSay(j) {   // the job in a few words, the way you would say it
-  const n = j.list.length; const b = brandOf(j.list[0].brand_id)?.name || 'this brand'; const des = j.list.every((t) => typeOf(t.type).needs_design);
-  return { client: `Send ${b} ${n > 1 ? `${n} ${des ? 'designs' : 'emails'}` : des ? 'the design' : 'the copy'}`, chase: `Remind ${b}`, review: `Check the ${b} ${des ? 'design' : 'copy'}`, upload: `Upload the ${b} ${des ? 'design' : 'email'}`, sched: `Schedule the ${b} email`,
-    copy: `Write the ${b} copy`, assign: `Pick a designer for ${b}`, own: `Finish your ${b} design`, nudge: `Remind ${first1(j.uid)}` }[j.key];
-}
-function jobWhy(j) {
-  const n = j.list.length; const asked = j.key === 'chase' ? Math.max(...j.list.map((t) => daysAgo(t.client_asked_at))) : 0;
-  const since = Math.max(0, ...j.list.map((t) => { const at = S.mtSince?.m.get(t.id); return at ? daysAgo(at) : 0; }));
-  const say = { client: j.nolink ? 'There is no link to show them yet. Open it and add one first.' : n > 1 ? `One message covers all ${n}. Copy it and paste it to them.` : 'Copy the message and paste it to them.',
-    chase: `They have had ${n > 1 ? 'these' : 'this'} for ${asked} day${asked === 1 ? '' : 's'}. No answer yet.`, review: 'Approve it, or send it back with changes.', upload: 'Upload it as a draft, then mark it uploaded.', sched: 'Set the time in Klaviyo, then mark it scheduled.',
-    copy: 'Paste the command into Claude and it starts writing.', assign: 'Nobody is on this yet.', own: 'This one is assigned to you.', nudge: `${n} design${n > 1 ? 's are' : ' is'} late. The reminder lists ${n > 1 ? 'them' : 'it'} and asks what is in the way.` }[j.key];
-  return say + (j.key !== 'nudge' && j.key !== 'chase' && since >= 3 ? ` Waiting on you for ${since} days.` : '');
-}
-function jobWhen(j) {   // the only date worth showing is the one that hurts if it is missed
-  if (j.key === 'nudge') return `<i class="late">${j.list.length} late</i>`;
-  const s = Math.min(...j.list.map((t) => daysTo(sendDate(t)) ?? 999)); const t = j.list.find((x) => (daysTo(sendDate(x)) ?? 999) === s);
-  if (['copy', 'assign', 'own'].includes(j.key)) { const d = daysTo(dueDate(j.list[0])); if (d !== null && d <= 0) return `<i class="${d < 0 ? 'late' : 'warn'}">${d < 0 ? `${-d} day${d === -1 ? '' : 's'} late` : 'Due today'}</i>`; }
-  if (s === 999) return '';
-  return `<i class="${s < 0 ? 'late' : s <= 2 ? 'warn' : ''}">${s < 0 ? 'Send date passed' : s === 0 ? 'Sends today' : s === 1 ? 'Sends tomorrow' : 'Sends ' + esc(fmtDay(sendDate(t)))}</i>`;
-}
-function jobActs(j) {
-  const t = j.list[0]; const next = nextStatus(t); const fig = clientLink(t).replace('btn small', 'btn');
-  const step = (label, cls = 'primary') => (next ? `<button class="btn ${cls}" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}" title="Moves it to ${esc(statusOf(next).label)}">${label}</button>` : '');
-  const b = (act, label, cls = 'ghost') => `<button class="btn ${cls}" data-mt="${act}" data-id="${esc(j.id)}">${label}</button>`;
-  if (j.key === 'client') return j.nolink ? b('open', 'Open', 'primary') + b('sent', 'Already sent') : b('ask', 'Copy message', 'primary') + b('sent', 'Already sent');
-  if (j.key === 'chase') return b('remind', 'Copy reminder', 'primary') + (j.list.length === 1 ? step('Client approved', 'ghost') : '');
-  if (j.key === 'nudge') return b('nudge', 'Copy reminder', 'primary') + b('nudgeskip', 'Not today');
-  if (j.key === 'review') return step('Approve') + fig + `<button class="btn ghost" data-act="needsChanges" data-id="${t.id}" title="Sends it back to the designer">Needs changes</button>`;
-  if (j.key === 'upload') return step('Mark uploaded') + fig;
-  if (j.key === 'sched') { const kl = safeUrl(t.klaviyo_url); return (kl ? `<a class="btn primary" href="${esc(kl)}" target="_blank" rel="noopener">Open Klaviyo ↗</a>` : '') + `<button class="btn ${kl ? 'ghost' : 'primary'}" data-act="markScheduled" data-id="${t.id}">Mark scheduled</button>`; }
-  if (j.key === 'copy') return b('cmd', 'Copy command', 'primary');
-  return b('open', j.key === 'assign' ? 'Pick a designer' : 'Open', 'primary');
-}
-// one email inside an open job or an open person: its official name, and at most one small thing on the right
-const mtLine = (t, right = '', brand) => `<div class="mj-line"><a href="#/mine/t/${t.id}">${brand ? brandLogo(brandOf(t.brand_id), 22) : ''}<span>${esc(cleanTitle(t))}</span></a>${right}</div>`;
-const mtOk = (t) => { const next = nextStatus(t); return next ? `<button class="btn small" data-act="setStatus" data-id="${t.id}" data-status="${esc(next)}" title="The client said yes. Moves it to ${esc(statusOf(next).label)}">Mark approved</button>` : ''; };
-const mtDue = (t) => { const d = daysTo(dueDate(t)); return d === null ? '' : `<i class="${isLate(t) ? 'late' : d <= 0 ? 'warn' : ''}">${d < 0 ? `${-d} day${d === -1 ? '' : 's'} late` : d === 0 ? 'Due today' : 'Due ' + esc(fmtDay(dueDate(t)))}</i>`; };
 function todoPage() {
-  const jobs = myJobs(); if (S.mtJob !== '' && !jobs.some((j) => j.id === S.mtJob)) S.mtJob = null;   // null: the first job is open, '': you closed it
-  const openId = S.mtJob === '' ? '' : S.mtJob || jobs[0]?.id;
-  const face = (uid) => `<span class="av">${esc(initials(pname(uid) || '?'))}</span>`;
-  const row = (j) => { const on = j.id === openId; return `<section class="mj ${on ? 'on' : ''}"><button class="mj-head" data-mt="job" data-id="${esc(j.id)}" aria-expanded="${on}"><span class="mj-face">${j.key === 'nudge' ? face(j.uid) : brandLogo(brandOf(j.list[0].brand_id), 36)}</span><b>${esc(jobSay(j))}</b>${jobWhen(j)}</button>
-    ${on ? `<div class="mj-body"><p>${esc(jobWhy(j))}</p><div class="mj-lines">${j.list.map((t) => mtLine(t, j.key === 'nudge' ? mtDue(t) : j.key === 'chase' && j.list.length > 1 ? mtOk(t) : '')).join('')}</div><div class="mj-acts">${jobActs(j)}</div></div>` : ''}</section>`; };
-  // everyone else: one line each. Open a line to see the emails.
-  const at = agencyOpen().map((t) => [t, court(t)]); const of = (who) => at.filter(([, c]) => c.who === who).map(([t]) => t);
-  const who = (id, icon, name, n, state, inside, href) => { const on = S.mtWho === id; const head = `<span class="mj-face">${icon}</span><b>${esc(name)}</b><em>${n}</em>${state}`;
-    return `<section class="mo ${on ? 'on' : ''}">${href ? `<a class="mj-head" href="${href}">${head}</a>` : `<button class="mj-head" data-mt="who" data-id="${esc(id)}" aria-expanded="${on}">${head}</button>`}${on && inside ? `<div class="mj-body">${inside}</div>` : ''}</section>`; };
-  const ic = (svg) => `<span class="av mo-ic">${svg}</span>`; const by = withDesigners(); const lateN = (l) => l.filter(isLate).length; const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
-  const people = Object.entries(by).sort((a, b) => lateN(b[1]) - lateN(a[1]) || b[1].length - a[1].length).map(([uid, l]) => {
-    const late = lateN(l); const today = l.filter((t) => !isLate(t) && daysTo(dueDate(t)) === 0).length; const told = nudged(uid); const hot = l.some(mtHot);
-    const state = late ? `<i>${late} late${told === 'sent' ? ', reminded today' : ''}</i>` : today ? `<i class="warn">${today} due today</i>` : '<i>On time</i>';
-    return who('d:' + uid, face(uid), first1(uid), count(l.length, 'design'), state, `<div class="mj-lines">${l.map((t) => mtLine(t, mtDue(t), true)).join('')}</div><div class="mj-acts">${hot ? `<button class="btn" data-mt="nudge" data-id="nudge:${uid}">Copy reminder</button>` : ''}<a class="btn ghost" href="#/work/${uid}">Open ${esc(first1(uid))}'s page</a></div>`); }).join('');
-  const wc = of('client').sort((a, b) => mtWhen(a) - mtWhen(b)); const soon = wc.length ? daysTo(sendDate(wc[0])) : null;
-  const clients = wc.length ? who('clients', ic(NAV_IC.soon), 'Clients', count(wc.length, 'email'), soon === null ? '<i>Waiting for a yes</i>' : `<i class="${soon <= 1 ? 'warn' : ''}">Next sends ${soon <= 0 ? 'today' : soon === 1 ? 'tomorrow' : esc(fmtDay(sendDate(wc[0])))}</i>`,
-    `<p>When a client says yes, mark it approved. No answer in ${CHASE_DAYS} days? It comes back to your list.</p><div class="mj-lines">${wc.map((t) => mtLine(t, mtOk(t), true)).join('')}</div>`) : '';
-  const ltv = of('ltv'); const later = of('later').sort(mtByDue);
-  const rest = people + clients + (ltv.length ? who('ltv', ic(NAV_IC.check), 'LTV Lab', count(ltv.length, 'design'), '<i>You approved them</i>', '', '#/all/s-design_completed~ltv') : '')
-    + (later.length ? who('later', ic(NAV_IC.all), 'Copy for later', count(later.length, 'email'), `<i>First due ${esc(fmtDay(dueDate(later[0])))}</i>`, '', '#/copy') : '');
-  const due = S.mine ? plists().now.filter((t) => pLate(t) || t.due_date === ymd(new Date())).length : 0;
-  return `<div class="todo">${jobs.length ? `<div class="mj-list">${jobs.map(row).join('')}</div>` : `<p class="mj-clear">Nothing is waiting on you. ${rest && !Object.values(by).some(lateN) ? 'Everything below is moving without you.' : ''}</p>`}
-    ${due ? `<a class="mj-own" href="#/personal">Also today: ${count(due, 'Personal Task')} ›</a>` : ''}
-    ${rest ? `<h2>With others</h2><div class="mo-list">${rest}</div>` : ''}</div>`;
+  const list = myOwn();
+  const line = (t) => { const d = daysTo(dueDate(t)); const when = d === null ? '' : `<i class="${d < 0 ? 'late' : d === 0 ? 'warn' : ''}">${d < 0 ? `${-d} day${d === -1 ? '' : 's'} late` : d === 0 ? 'Due today' : 'Due ' + esc(fmtDay(dueDate(t)))}</i>`;
+    return `<div class="mj-line"><a href="#/mine/t/${t.id}">${brandLogo(brandOf(t.brand_id), 22)}<span>${esc(cleanTitle(t))}</span></a>${court(t).key === 'assign' ? '<i>No designer yet</i>' : ''}${when}</div>`; };
+  return `<div class="todo">${list.length ? `<div class="mj-lines">${list.map(line).join('')}</div>` : '<p class="mj-clear">Nothing here. Everything else is on its own page.</p>'}</div>`;
 }
-const mtTitle = () => { const n = myJobs().length; return n ? `${n === 1 ? 'One thing needs' : `${n} things need`} you` : "You're all clear"; };
-document.addEventListener('click', async (e) => {
-  if (S.route.page !== 'mine' || !isAdmin()) return;
-  const el = e.target.closest('[data-mt]'); if (!el) return;
-  e.preventDefault(); const a = el.dataset.mt; const id = el.dataset.id;
-  if (a === 'job' || a === 'who') {
-    const was = el.getAttribute('aria-expanded') === 'true'; if (a === 'job') S.mtJob = was ? '' : id; else S.mtWho = was ? '' : id;
-    render(); const now = document.querySelector(`[data-mt="${a}"][data-id="${CSS.escape(id)}"]`); now?.focus({ preventScroll: true }); const body = now?.parentElement.querySelector('.mj-body'); if (body) { body.classList.add('pop'); body.style.pointerEvents = 'none'; setTimeout(() => { body.style.pointerEvents = ''; }, 350); } return;   // a double click must not press the button that just appeared
-  }
-  if (a === 'nudge' || a === 'nudgeskip') {
-    const uid = id.slice(6); const list = (withDesigners()[uid] || []).filter(mtHot); if (!list.length) return;
-    if (a === 'nudge') { const text = desRemind(uid, list); try { await navigator.clipboard.writeText(text); } catch { prompt('Copy this:', text); } }
-    const keep = nudges(); const old = keep[uid]; localStorage.setItem('pm.nudged', JSON.stringify({ ...keep, [uid]: ymd(new Date()) + (a === 'nudge' ? ' sent' : ' skip') })); render();
-    toast(a === 'nudge' ? `Reminder copied. Paste it to ${first1(uid)}.` : `${first1(uid)} is off your list until tomorrow.`, { undo: () => { localStorage.setItem('pm.nudged', JSON.stringify({ ...nudges(), [uid]: old })); render(); } }); return;
-  }
-  const j = myJobs().find((x) => x.id === id); if (!j) return; const t = j.list[0]; const ids = j.list.map((x) => x.id);
-  if (a === 'open') openTask(t.id);
-  else if (a === 'ask') await clientSent(ids, clBatch(j.list));
-  else if (a === 'remind') await clientSent(ids, clBatch(j.list, true));
-  else if (a === 'sent') await clientSent(ids);
-  else if (a === 'cmd') { const c = `/write-email-copy ${brandOf(t.brand_id)?.name || ''} ${cpYmd(sendDate(t))}`; await copyText(c, 'Copied: ' + c); }
-});
 // ---- My tasks sections: Emails to schedule, Waiting for your review, Emails for client review
 const QTZ = 'Asia/Qatar';
 const toSchedule = () => [...S.tasks.values()].filter((t) => t.status === READY && !t.archived && !brandOf(t.brand_id)?.archived)
@@ -2664,8 +2537,8 @@ function renderMain() {
     paint(content, dashboardPage()); return;
   }
   if (r.page === 'mine' && isAdmin()) {
-    paint(top, `<div class="topbar mt-top">${menu}<h2>${mtTitle()}</h2><span class="spacer"></span><button class="btn ghost" data-act="newTask" title="New task (N)">New task</button></div>`);
-    paint(content, todoPage()); mtLoad(); return;
+    paint(top, `<div class="topbar mt-top">${menu}<h2>My tasks</h2><span class="spacer"></span><button class="btn ghost" data-act="newTask" title="New task (N)">New task</button></div>`);
+    paint(content, todoPage()); return;
   }
   let title = 'Due soon'; let sub = '';
   if (r.page === 'all') title = S.f.when === 'week' ? 'Sending in the next 7 days' : !['open', 'all', 'archived'].includes(S.f.status) && !doneKeys().has(S.f.status) ? statusOf(S.f.status).label : 'All tasks';
